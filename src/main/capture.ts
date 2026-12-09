@@ -54,6 +54,8 @@ async function drive(window: BrowserWindow, target: string): Promise<void> {
       .map((value) => Number(value.trim()))
       .filter((value) => Number.isInteger(value) && value > 0),
     startPort: Number(envValue('CAPTURE_START_PORT') ?? '0'),
+    sqlitePath: envValue('CAPTURE_SQLITE_PATH') ?? '/tmp/localpeek-demo.sqlite',
+    sqliteRoot: envValue('CAPTURE_SQLITE_ROOT') ?? '/tmp/localpeek-scan-root',
     inspectPorts: (envValue('CAPTURE_INSPECT_PORTS') ?? '')
       .split(',')
       .map((value) => Number(value.trim()))
@@ -676,6 +678,69 @@ async function drive(window: BrowserWindow, target: string): Promise<void> {
       if (nav) nav.click()
       await sleep(1500)
       result.text = document.querySelector('.settings-content')?.textContent?.slice(0, 200)
+    } else if ('${target}' === 'sqlite-save-ui') {
+      const settingsButton = [...document.querySelectorAll('.sidebar-footer button')].find(
+        (b) => b.textContent && b.textContent.includes('设置')
+      )
+      if (settingsButton) settingsButton.click()
+      await sleep(800)
+      const nav = [...document.querySelectorAll('.settings-nav-item')].find(
+        (el) => el.textContent && el.textContent.includes('扫描范围')
+      )
+      if (nav) nav.click()
+      await sleep(500)
+      const saveButton = [...document.querySelectorAll('.settings-content button')].find(
+        (b) => b.textContent && b.textContent.includes('保存并重新扫描')
+      )
+      if (saveButton) saveButton.click()
+      await sleep(4500)
+      result.sidebar = document.querySelector('.sidebar-scroll')?.textContent?.slice(0, 160)
+      result.message = document.querySelector('.ant-message')?.textContent
+    } else if ('${target}' === 'sqlite-preview-ui') {
+      const settingsButton = [...document.querySelectorAll('.sidebar-footer button')].find(
+        (b) => b.textContent && b.textContent.includes('设置')
+      )
+      if (settingsButton) settingsButton.click()
+      await sleep(800)
+      const nav = [...document.querySelectorAll('.settings-nav-item')].find(
+        (el) => el.textContent && el.textContent.includes('扫描范围')
+      )
+      if (nav) nav.click()
+      await sleep(600)
+      const scanButton = [...document.querySelectorAll('.settings-content button')].find(
+        (b) => b.textContent && b.textContent.includes('扫描并预览')
+      )
+      if (scanButton) scanButton.click()
+      await sleep(2500)
+      result.modal = document.querySelectorAll('.ant-modal').length
+      result.text = document.querySelector('.ant-modal')?.textContent?.slice(-200)
+    } else if ('${target}' === 'settings-scan') {
+      const settingsButton = [...document.querySelectorAll('.sidebar-footer button')].find(
+        (b) => b.textContent && b.textContent.includes('设置')
+      )
+      if (settingsButton) settingsButton.click()
+      await sleep(800)
+      const nav = [...document.querySelectorAll('.settings-nav-item')].find(
+        (el) => el.textContent && el.textContent.includes('扫描范围')
+      )
+      result.nav = !!nav
+      if (nav) nav.click()
+      await sleep(600)
+      result.inputs = document.querySelectorAll('.settings-content input').length
+      result.text = document.querySelector('.settings-content')?.textContent?.slice(0, 200)
+    } else if ('${target}' === 'docker') {
+      clickGroup('Docker')
+      await sleep(700)
+      clickTree('localpeek-mysql')
+      await sleep(900)
+      result.rows = document.querySelectorAll('.docker-card').length
+      result.text = document.querySelector('.docker-body')?.textContent?.slice(0, 200)
+    } else if ('${target}' === 'command-palette') {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }))
+      await sleep(700)
+      result.open = !!document.querySelector('.command-palette')
+      result.items = document.querySelectorAll('.command-palette-item').length
+      result.text = document.querySelector('.command-palette')?.textContent?.slice(0, 200)
     } else if ('${target}' === 'settings-light') {
       const settingsButton = [...document.querySelectorAll('.sidebar-footer button')].find(
         (b) => b.textContent && b.textContent.includes('设置')
@@ -687,6 +752,139 @@ async function drive(window: BrowserWindow, target: string): Promise<void> {
       )
       if (light) light.click()
       await sleep(800)
+    } else if ('${target}' === 'web-light') {
+      const settingsButton = [...document.querySelectorAll('.sidebar-footer button')].find(
+        (b) => b.textContent && b.textContent.includes('设置')
+      )
+      if (settingsButton) settingsButton.click()
+      await sleep(700)
+      const light = [...document.querySelectorAll('.ant-modal .ant-segmented-item')].find(
+        (el) => el.textContent && el.textContent.trim() === '浅色'
+      )
+      if (light) light.click()
+      await sleep(600)
+      const close = document.querySelector('.ant-modal-close')
+      if (close) close.click()
+      await sleep(500)
+      clickGroup('Web 应用')
+      await sleep(900)
+      clickWebPort(':5198')
+      await sleep(2500)
+      result.text = document.querySelector('.content')?.textContent?.slice(0, 120)
+    } else if ('${target}' === 'add-form') {
+      const create = [...document.querySelectorAll('.header-actions button')].find(
+        (button) => button.textContent && button.textContent.includes('新建')
+      )
+      if (create) create.click()
+      await sleep(800)
+      result.modal = document.querySelector('.ant-modal')?.textContent?.slice(0, 120)
+    } else if ('${target}' === 'add-sqlite') {
+      const create = [...document.querySelectorAll('.header-actions button')].find(
+        (button) => button.textContent && button.textContent.includes('新建')
+      )
+      if (create) create.click()
+      await sleep(600)
+      const selector = document.querySelector('.ant-modal .ant-select-selector')
+      if (selector) selector.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      await sleep(400)
+      const option = [...document.querySelectorAll('.ant-select-item-option')].find(
+        (item) => item.textContent && item.textContent.includes('SQLite')
+      )
+      if (option) option.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await sleep(500)
+      result.text = document.querySelector('.ant-modal')?.textContent?.slice(0, 200)
+    } else if ('${target}' === 'redis-tree') {
+      clickGroup('Redis')
+      await sleep(700)
+      clickTree('localpeek-redis')
+      await sleep(1200)
+      result.nodes = [...document.querySelectorAll('.sidebar-scroll .ant-tree-node-content-wrapper')].map((node) => node.textContent?.trim()).filter(Boolean)
+    } else if ('${target}' === 'sqlite-first') {
+      clickGroup('SQLite')
+      await sleep(700)
+      clickTree('declarative_perf')
+      await sleep(1600)
+      result.sidebar = document.querySelector('.sidebar-scroll')?.textContent?.slice(0, 240)
+      result.title = document.querySelector('.sqlite-file-title')?.textContent
+      result.path = document.querySelector('.sqlite-path')?.textContent
+    } else if ('${target}' === 'sqlite-scan') {
+      await window.localpeek.updateSettings({
+        sqliteDiscovery: {
+          enabled: true,
+          roots: [F.sqliteRoot],
+          maxDepth: 3,
+          maxFileSizeMb: 1024,
+          ignoreDirs: [],
+          runOnStartup: false,
+          runOnRescan: false
+        }
+      })
+      const scan = await window.localpeek.sqlite.discover()
+      result.scan = {
+        files: scan.files.map((file) => file.path),
+        skipped: scan.skipped,
+        truncated: scan.truncated,
+        dirs: scan.visitedDirs
+      }
+    } else if ('${target}' === 'sqlite-file' || '${target}' === 'sqlite-table') {
+      clickGroup('SQLite')
+      await sleep(700)
+      clickTree('localpeek-demo.sqlite')
+      await sleep(1800)
+      result.file = document.querySelector('.sqlite-tables')?.textContent?.slice(0, 120)
+      if ('${target}' === 'sqlite-table') {
+        clickTree('users')
+        await sleep(2500)
+        result.table = document.querySelector('.content')?.textContent?.slice(0, 120)
+      }
+    } else if ('${target}' === 'sqlite-api') {
+      const added = await window.localpeek.sqlite.add(F.sqlitePath)
+      result.instance = { id: added.id, label: added.label, status: added.status, path: added.path }
+      result.tables = (await window.localpeek.sqlite.tables(added.id)).map((item) => item.name + ':' + item.engine)
+      result.columns = (await window.localpeek.sqlite.columns(added.id, 'users')).map((item) => item.name + ':' + item.type)
+      const query = await window.localpeek.sqlite.query({
+        instanceId: added.id,
+        database: 'main',
+        table: 'users',
+        page: 1,
+        pageSize: 10
+      })
+      result.query = { rows: query.rows.length, total: query.total, columns: query.columns }
+      const sql = await window.localpeek.sqlite.runSql({
+        instanceId: added.id,
+        database: 'main',
+        sql: 'SELECT name, score FROM users ORDER BY score DESC'
+      })
+      result.sql = { rows: sql.rows.length, columns: sql.columns }
+      const count = await window.localpeek.sqlite.runSql({
+        instanceId: added.id,
+        database: 'main',
+        sql: 'DELETE FROM users'
+      }).catch((error) => String(error))
+      result.blocked = String(count)
+    } else if ('${target}' === 'mysql-light') {
+      const settingsButton = [...document.querySelectorAll('.sidebar-footer button')].find(
+        (b) => b.textContent && b.textContent.includes('设置')
+      )
+      if (settingsButton) settingsButton.click()
+      await sleep(700)
+      const light = [...document.querySelectorAll('.ant-modal .ant-segmented-item')].find(
+        (el) => el.textContent && el.textContent.trim() === '浅色'
+      )
+      if (light) light.click()
+      await sleep(600)
+      const close = document.querySelector('.ant-modal-close')
+      if (close) close.click()
+      await sleep(500)
+      clickGroup('MySQL')
+      await sleep(800)
+      clickTree('localpeek-mysql')
+      await sleep(1800)
+      clickTree('demo')
+      await sleep(1600)
+      clickTree('orders')
+      await sleep(3000)
+      result.text = document.querySelector('.content')?.textContent?.slice(0, 120)
     } else if ('${target}' === 'web-start-api') {
       result.start = await window.localpeek.web.start(F.startPort)
       await sleep(3000)

@@ -29,6 +29,7 @@ import { cleanError, copyText, formatBytes, formatCount, formatTtl } from '../ut
 import JsonView from './JsonView'
 
 interface RedisBrowserProps {
+  initialDb?: number
   instance: InstanceMeta
 }
 
@@ -45,7 +46,7 @@ const TYPE_COLORS: Record<string, string> = {
   none: 'default'
 }
 
-export default function RedisBrowser({ instance }: RedisBrowserProps) {
+export default function RedisBrowser({ instance, initialDb }: RedisBrowserProps) {
   const { message } = App.useApp()
   const { token } = theme.useToken()
   const [db, setDb] = useState(0)
@@ -56,6 +57,8 @@ export default function RedisBrowser({ instance }: RedisBrowserProps) {
   const [cursor, setCursor] = useState('0')
   const [done, setDone] = useState(true)
   const [loading, setLoading] = useState(false)
+  const [typeFilter, setTypeFilter] = useState('all')
+  const [sortMode, setSortMode] = useState<'default' | 'size' | 'ttl' | 'key'>('default')
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [detail, setDetail] = useState<RedisKeyDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -73,6 +76,19 @@ export default function RedisBrowser({ instance }: RedisBrowserProps) {
       .then((settings) => setDbCount(settings.redisDbs))
       .catch(() => {})
   }, [])
+
+  useEffect(() => {
+    if (
+      initialDb !== undefined &&
+      Number.isInteger(initialDb) &&
+      initialDb >= 0 &&
+      initialDb < dbCount &&
+      initialDb !== db
+    ) {
+      setDb(initialDb)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialDb, dbCount])
 
   useEffect(() => {
     if (db >= dbCount) setDb(0)
@@ -192,6 +208,25 @@ export default function RedisBrowser({ instance }: RedisBrowserProps) {
     }
   }, [detail])
 
+  const displayKeys = useMemo(() => {
+    const filtered =
+      typeFilter === 'all' ? keys : keys.filter((item) => item.type === typeFilter)
+    if (sortMode === 'default') return filtered
+    const sorted = [...filtered]
+    if (sortMode === 'size') {
+      sorted.sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1))
+    } else if (sortMode === 'ttl') {
+      sorted.sort((a, b) => {
+        const left = a.ttl < 0 ? Number.MAX_SAFE_INTEGER : a.ttl
+        const right = b.ttl < 0 ? Number.MAX_SAFE_INTEGER : b.ttl
+        return left - right
+      })
+    } else {
+      sorted.sort((a, b) => a.key.localeCompare(b.key))
+    }
+    return sorted
+  }, [keys, typeFilter, sortMode])
+
   return (
     <div className="redis-browser">
       <div className="pane-toolbar">
@@ -215,8 +250,37 @@ export default function RedisBrowser({ instance }: RedisBrowserProps) {
         <Button icon={<ReloadOutlined />} onClick={refresh}>
           刷新
         </Button>
+        <Select
+          size="small"
+          value={typeFilter}
+          onChange={setTypeFilter}
+          style={{ width: 104 }}
+          options={[
+            { value: 'all', label: '全部类型' },
+            { value: 'string', label: 'string' },
+            { value: 'hash', label: 'hash' },
+            { value: 'list', label: 'list' },
+            { value: 'set', label: 'set' },
+            { value: 'zset', label: 'zset' },
+            { value: 'stream', label: 'stream' }
+          ]}
+        />
+        <Select
+          size="small"
+          value={sortMode}
+          onChange={(value) => setSortMode(value as typeof sortMode)}
+          style={{ width: 126 }}
+          options={[
+            { value: 'default', label: '默认顺序' },
+            { value: 'size', label: '内存 ↓' },
+            { value: 'ttl', label: 'TTL 升序' },
+            { value: 'key', label: 'Key A-Z' }
+          ]}
+        />
         <span className="muted">
-          已加载 {formatCount(keys.length)} 个 key{done ? '' : '（还有更多）'}
+          已加载 {formatCount(displayKeys.length)}
+          {typeFilter === 'all' ? '' : ` / ${formatCount(keys.length)}`} 个 key
+          {done ? '' : '（还有更多）'}
         </span>
       </div>
 
@@ -227,7 +291,7 @@ export default function RedisBrowser({ instance }: RedisBrowserProps) {
               size="small"
               rowKey="key"
               loading={loading && keys.length === 0}
-              dataSource={keys}
+              dataSource={displayKeys}
               pagination={false}
               scroll={{ x: 'max-content' }}
               onRow={(record) => ({

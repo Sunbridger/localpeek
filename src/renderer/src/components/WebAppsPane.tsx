@@ -1,15 +1,18 @@
 import { useEffect, useMemo, useState } from 'react'
 import { App, Button, Empty, Input, Modal, Popconfirm, Splitter, Tag, Tooltip } from 'antd'
 import {
+  CodeOutlined,
+  DeleteOutlined,
   EditOutlined,
+  FileTextOutlined,
   LinkOutlined,
   PlayCircleOutlined,
   SearchOutlined,
   StopOutlined
 } from '@ant-design/icons'
-import type { WebAppInfo, WebAppRole } from '../../../shared/types'
+import type { WebAppInfo, WebAppRole, WebProcessInfo } from '../../../shared/types'
 import { api } from '../api'
-import { cleanError, formatDateTime } from '../utils'
+import { cleanError, copyText, formatDateTime } from '../utils'
 import WebLogPanel from './WebLogPanel'
 import { MAX_LOG_PANELS, sanitizeLogPorts, toggleLogPort } from '../webLogPorts'
 
@@ -55,21 +58,20 @@ function projectNameOf(app: WebAppInfo): string {
   return app.project || UNKNOWN_PROJECT
 }
 
-function processesOf(record: WebAppInfo): Array<{
-  pid?: number
-  user?: string
-  command: string
-  commandLine?: string
-}> {
+function processesOf(record: WebAppInfo): WebProcessInfo[] {
   return record.processes && record.processes.length > 0
     ? record.processes
     : record.online
       ? [
           {
-            pid: record.pid,
-            user: record.user,
+            pid: record.pid ?? 0,
+            user: record.user ?? '',
             command: record.command,
-            commandLine: record.commandLine
+            commandLine: record.commandLine,
+            killable: record.killable,
+            cpu: record.cpu,
+            mem: record.mem,
+            uptime: record.uptime
           }
         ]
       : []
@@ -81,6 +83,8 @@ interface PortRowProps {
   logOpen: boolean
   killing: boolean
   starting: boolean
+  removing: boolean
+  onRemove: (app: WebAppInfo) => void
   onOpen: (app: WebAppInfo) => void
   onKill: (app: WebAppInfo) => void
   onStart: (app: WebAppInfo) => void
@@ -93,6 +97,8 @@ function PortRow({
   logOpen,
   killing,
   starting,
+  removing,
+  onRemove,
   onOpen,
   onKill,
   onStart,
@@ -105,6 +111,12 @@ function PortRow({
       {processes.map((item) => (
         <div key={item.pid}>
           PID {item.pid} · {item.command} · {item.user}
+          {item.cpu !== undefined ? (
+            <div className="muted">
+              CPU {item.cpu.toFixed(1)}% · 内存 {(item.mem ?? 0).toFixed(1)}%
+              {item.uptime ? ` · 运行 ${item.uptime}` : ''}
+            </div>
+          ) : null}
         </div>
       ))}
       {record.commandLine ? <div className="mono">{record.commandLine}</div> : null}
@@ -194,6 +206,14 @@ function PortRow({
                     processes.length > 1 ? ` · 共 ${processes.length} 个进程` : ''
                   }`
                 : `上次在线 ${formatDateTime(record.lastSeenAt)}`}
+              {record.online && record.cpu !== undefined ? (
+                <>
+                  <span className="web-metric-chip">CPU {record.cpu.toFixed(1)}%</span>
+                  <span className="web-metric-chip">
+                    内存 {(record.mem ?? 0).toFixed(1)}%
+                  </span>
+                </>
+              ) : null}
             </span>
           </div>
         </Tooltip>
@@ -202,6 +222,16 @@ function PortRow({
       <div className="port-actions">
         {record.online ? (
           <>
+            <Tooltip title="查看实时日志">
+              <Button
+                size="small"
+                type="text"
+                className="port-action"
+                icon={<FileTextOutlined />}
+                aria-label={`查看端口 ${record.port} 的日志`}
+                onClick={() => onToggleLog(record.port)}
+              />
+            </Tooltip>
             <Tooltip title="在浏览器打开">
               <Button
                 size="small"
@@ -288,6 +318,28 @@ function PortRow({
             </span>
           </Tooltip>
         )}
+        {!record.online ? (
+          <Tooltip title="删除该端口的历史记录">
+            <Popconfirm
+              title={`删除端口 :${record.port} 的历史记录？`}
+              description="只删除离线记录，不影响正在运行的服务。"
+              okText="删除"
+              cancelText="取消"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => onRemove(record)}
+            >
+              <Button
+                size="small"
+                type="text"
+                danger
+                className="port-action"
+                loading={removing}
+                icon={<DeleteOutlined />}
+                aria-label={`删除端口 ${record.port} 的历史记录`}
+              />
+            </Popconfirm>
+          </Tooltip>
+        ) : null}
       </div>
     </div>
   )
@@ -301,7 +353,9 @@ export default function WebAppsPane({
   const { message } = App.useApp()
   const [killingPort, setKillingPort] = useState<number | null>(null)
   const [startingPort, setStartingPort] = useState<number | null>(null)
+  const [removingPort, setRemovingPort] = useState<number | null>(null)
   const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'offline'>('all')
   const [batch, setBatch] = useState<{ name: string; action: 'start' | 'stop' } | null>(null)
   const [logPorts, setLogPorts] = useState<number[]>(readStoredLogPorts)
   const [projectEdit, setProjectEdit] = useState<{
@@ -330,6 +384,24 @@ export default function WebAppsPane({
       return next.length === previous.length ? previous : next
     })
   }, [webApps])
+
+  const hasOnline = webApps.some((app) => app.online)
+  useEffect(() => {
+    if (!hasOnline) return
+    let cancelled = false
+    const timer = setInterval(() => {
+      api.web
+        .metrics()
+        .then((apps) => {
+          if (!cancelled) onWebAppsUpdated(apps)
+        })
+        .catch(() => {})
+    }, 6000)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [hasOnline, onWebAppsUpdated])
 
   const toggleLog = (port: number): void => {
     if (!logPorts.includes(port) && logPorts.length >= MAX_LOG_PANELS) {
@@ -364,8 +436,14 @@ export default function WebAppsPane({
 
   const normalizedSearch = search.trim().toLowerCase()
   const filtered = useMemo(() => {
-    if (!normalizedSearch) return webApps
-    return webApps.filter((app) =>
+    const scoped =
+      statusFilter === 'all'
+        ? webApps
+        : webApps.filter((app) =>
+            statusFilter === 'online' ? app.online : !app.online
+          )
+    if (!normalizedSearch) return scoped
+    return scoped.filter((app) =>
       [
         projectNameOf(app),
         String(app.port),
@@ -375,7 +453,7 @@ export default function WebAppsPane({
         ROLE_META[app.role].label
       ].some((value) => value?.toLowerCase().includes(normalizedSearch))
     )
-  }, [webApps, normalizedSearch])
+  }, [webApps, normalizedSearch, statusFilter])
 
   const projectByName = useMemo(
     () => new Map(projects.map((group) => [group.name, group])),
@@ -424,6 +502,20 @@ export default function WebAppsPane({
       message.error(cleanError(error))
     } finally {
       setKillingPort(null)
+    }
+  }
+
+  const remove = async (app: WebAppInfo): Promise<void> => {
+    setRemovingPort(app.port)
+    try {
+      const apps = await api.web.removePort(app.port)
+      onWebAppsUpdated(apps)
+      setLogPorts((previous) => previous.filter((port) => port !== app.port))
+      message.success(`已删除端口 :${app.port} 的历史记录`)
+    } catch (error) {
+      message.error(cleanError(error))
+    } finally {
+      setRemovingPort(null)
     }
   }
 
@@ -491,6 +583,23 @@ export default function WebAppsPane({
     }
   }
 
+  const openTerminal = async (path: string): Promise<void> => {
+    try {
+      await api.openTerminal(path)
+    } catch (error) {
+      message.error(cleanError(error))
+    }
+  }
+
+  const copyUrl = async (port: number): Promise<void> => {
+    try {
+      await copyText(`http://localhost:${port}/`)
+      message.success('已复制项目地址')
+    } catch {
+      message.error('复制失败')
+    }
+  }
+
   const openProjectEdit = (group: ProjectGroup): void => {
     const keys = [
       ...new Set(
@@ -554,9 +663,14 @@ export default function WebAppsPane({
   return (
     <div className="pane">
       <div className="pane-header">
-        <div className="pane-title">
-          <span>Web 应用</span>
-          <Tag color="cyan">项目与端口管理</Tag>
+        <div>
+          <div className="pane-eyebrow">
+            本地服务 / Web 应用{focusPort ? ` / :${focusPort}` : ''}
+          </div>
+          <div className="pane-title">
+            <span>Web 应用</span>
+            <Tag color="cyan">项目与端口管理</Tag>
+          </div>
         </div>
         <div className="pane-meta">
           <span>在线 {onlineCount}</span>
@@ -576,12 +690,30 @@ export default function WebAppsPane({
           value={search}
           onChange={(event) => setSearch(event.target.value)}
         />
+        <div className="web-filter-chips">
+          {(
+            [
+              ['all', '全部', webApps.length],
+              ['online', '在线', onlineCount],
+              ['offline', '离线', offlineCount]
+            ] as const
+          ).map(([value, label, count]) => (
+            <button
+              key={value}
+              type="button"
+              className={`web-filter-chip${statusFilter === value ? ' is-active' : ''}`}
+              onClick={() => setStatusFilter(value)}
+            >
+              {label} {count}
+            </button>
+          ))}
+        </div>
         {search ? (
           <Button type="link" size="small" onClick={() => setSearch('')}>
             清除筛选
           </Button>
         ) : null}
-        <span className="muted" style={{ marginLeft: 'auto' }}>
+        <span className="muted web-toolbar-count">
           显示 {filtered.length} / {webApps.length}
         </span>
       </div>
@@ -605,16 +737,16 @@ export default function WebAppsPane({
                 </div>
               ) : (
                 <>
-                  <div className="port-list-head" aria-hidden="true">
-                    <span>端口 / 状态</span>
-                    <span>页面 / 服务</span>
-                    <span>进程</span>
-                    <span>操作</span>
-                  </div>
                   {displayGroups.map((group) => {
                     const info = projectByName.get(group.name)
                     if (!info) return null
                     const visible = group.rows.length
+                    const gitBranch = group.rows.find((row) => row.gitBranch)?.gitBranch
+                    const gitDirty = group.rows.some((row) => row.gitDirty)
+                    const framework = group.rows.find((row) => row.framework)?.framework
+                    const projectCwd = group.rows.find((row) => row.cwd)?.cwd
+                    const primaryPort = (group.rows.find((row) => row.online) ?? group.rows[0])
+                      ?.port
                     const startLoading =
                       batch?.name === info.name && batch.action === 'start'
                     const stopLoading =
@@ -623,12 +755,6 @@ export default function WebAppsPane({
                       <section className="project-block" key={group.name}>
                         <header className="project-head">
                           <div className="project-title">
-                            <span
-                              className={`project-dot ${
-                                info.online > 0 ? 'is-online' : 'is-offline'
-                              }`}
-                              aria-hidden="true"
-                            />
                             <button
                               type="button"
                               className="project-name"
@@ -643,6 +769,21 @@ export default function WebAppsPane({
                             {visible < info.entries.length ? (
                               <span className="project-meta">· 显示 {visible}</span>
                             ) : null}
+                            {framework ? (
+                              <span className="project-meta">{framework}</span>
+                            ) : null}
+                            {gitBranch ? (
+                              <Tooltip
+                                title={`Git 分支 ${gitBranch}${
+                                  gitDirty ? '（有未提交改动）' : ''
+                                }`}
+                              >
+                                <span className="project-meta mono">
+                                  {gitBranch}
+                                  {gitDirty ? '*' : ''}
+                                </span>
+                              </Tooltip>
+                            ) : null}
                             <Tooltip title="重命名或合并项目">
                               <Button
                                 size="small"
@@ -655,6 +796,28 @@ export default function WebAppsPane({
                             </Tooltip>
                           </div>
                           <div className="project-actions">
+                            {projectCwd ? (
+                              <Tooltip title="在终端中打开项目目录">
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  icon={<CodeOutlined />}
+                                  aria-label={`在终端打开 ${info.name}`}
+                                  onClick={() => void openTerminal(projectCwd)}
+                                />
+                              </Tooltip>
+                            ) : null}
+                            {primaryPort ? (
+                              <Tooltip title="复制项目地址">
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  icon={<LinkOutlined />}
+                                  aria-label={`复制 ${info.name} 的地址`}
+                                  onClick={() => void copyUrl(primaryPort)}
+                                />
+                              </Tooltip>
+                            ) : null}
                             <Tooltip title={`启动 ${info.name} 的离线端口`}>
                               <Button
                                 size="small"
@@ -698,6 +861,8 @@ export default function WebAppsPane({
                               logOpen={logPorts.includes(record.port)}
                               killing={killingPort === record.port}
                               starting={startingPort === record.port}
+                              removing={removingPort === record.port}
+                              onRemove={remove}
                               onOpen={open}
                               onKill={kill}
                               onStart={start}

@@ -11,6 +11,7 @@ import {
 import type { WebAppInfo, WebAppRole } from '../../shared/types'
 import { lsofBinary, psBinary } from '../platform'
 import { detectProject } from '../projectName'
+import { detectFramework, readGitInfo } from '../projectInfo'
 import {
   isDockerCommand,
   isSshCommand,
@@ -196,6 +197,37 @@ async function fetchCommandLines(pids: number[]): Promise<Map<number, string>> {
   return result
 }
 
+interface ProcessMetrics {
+  cpu: number
+  mem: number
+  uptime: string
+}
+
+export async function fetchMetrics(pids: number[]): Promise<Map<number, ProcessMetrics>> {
+  const result = new Map<number, ProcessMetrics>()
+  if (pids.length === 0) return result
+  try {
+    const { stdout } = await execFileAsync(
+      psBinary(),
+      ['-p', pids.join(','), '-o', 'pid=,%cpu=,%mem=,etime='],
+      { timeout: 3000, maxBuffer: 1024 * 1024 }
+    )
+    for (const line of stdout.split('\n')) {
+      const parts = line.trim().split(/\s+/)
+      if (parts.length < 4) continue
+      const pid = Number(parts[0])
+      const cpu = Number(parts[1])
+      const mem = Number(parts[2])
+      const uptime = parts.slice(3).join(' ')
+      if (!Number.isFinite(pid) || !Number.isFinite(cpu) || !Number.isFinite(mem)) continue
+      result.set(pid, { cpu, mem, uptime })
+    }
+  } catch {
+    // 指标不可用时仅影响展示
+  }
+  return result
+}
+
 async function fetchProcessTable(): Promise<Map<number, ProcessEntry>> {
   try {
     const { stdout } = await execFileAsync(psBinary(), ['-axo', 'pid=,ppid=,command='], {
@@ -236,10 +268,11 @@ export async function scanWebApps(
 
   const detected = probes.filter((item): item is NonNullable<typeof item> => item !== null)
   const pids = [...new Set(detected.flatMap((item) => item.processes.map((p) => p.pid)))]
-  const [fullCommands, cwds, processTable] = await Promise.all([
+  const [fullCommands, cwds, processTable, metrics] = await Promise.all([
     fetchCommandLines(pids),
     fetchCwds(pids),
-    fetchProcessTable()
+    fetchProcessTable(),
+    fetchMetrics(pids)
   ])
   const seenAt = Date.now()
   const launches = new Map<number, ProcessEntry | undefined>()
@@ -264,8 +297,7 @@ export async function scanWebApps(
     for (const [pid, cwd] of await fetchCwds(missingCwdPids)) allCwds.set(pid, cwd)
   }
 
-  return detected
-    .map(({ port, processes, probe }) => {
+  const entries = detected.map(({ port, processes, probe }) => {
       const details = processes.map((item) => {
         const commandLine = fullCommands.get(item.pid)
         const cwd = cwds.get(item.pid)
@@ -277,6 +309,7 @@ export async function scanWebApps(
           : !owned
             ? `进程属于用户 ${item.user}，当前用户无权结束`
             : undefined
+        const sample = metrics.get(item.pid)
         return {
           pid: item.pid,
           user: item.user,
@@ -284,7 +317,10 @@ export async function scanWebApps(
           commandLine,
           cwd,
           killable,
-          killBlockedReason
+          killBlockedReason,
+          cpu: sample?.cpu,
+          mem: sample?.mem,
+          uptime: sample?.uptime
         }
       })
 
@@ -309,6 +345,8 @@ export async function scanWebApps(
         projectAuto,
         settings.projectOverrides
       )
+      const sample =
+        (launch ? metrics.get(launch.pid) : undefined) ?? metrics.get(primary.pid)
 
       return {
         port,
@@ -334,8 +372,30 @@ export async function scanWebApps(
           ? undefined
           : blocked.map((item) => item.killBlockedReason).filter(Boolean).join('；') ||
             '端口包含不可关闭的进程',
+        cpu: sample?.cpu,
+        mem: sample?.mem,
+        uptime: sample?.uptime,
         lastSeenAt: seenAt
       } satisfies WebAppInfo
+    })
+
+  const projectCwds = [
+    ...new Set(
+      entries.map((entry) => entry.cwd).filter((value): value is string => Boolean(value))
+    )
+  ]
+  const gitInfos = new Map(
+    await mapLimit(projectCwds, 4, async (cwd) => [cwd, await readGitInfo(cwd)] as const)
+  )
+  return entries
+    .map((entry) => {
+      const info = entry.cwd ? gitInfos.get(entry.cwd) : undefined
+      return {
+        ...entry,
+        gitBranch: info?.branch,
+        gitDirty: info?.dirty,
+        framework: detectFramework(entry.commandLine ?? entry.command)
+      }
     })
     .sort((a, b) => a.port - b.port)
 }

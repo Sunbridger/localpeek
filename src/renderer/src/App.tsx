@@ -1,10 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { App as AntApp, Button, Spin, Splitter, theme } from 'antd'
-import { PlusOutlined, ReloadOutlined, SettingOutlined } from '@ant-design/icons'
+import {
+  PlusOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+  SettingOutlined
+} from '@ant-design/icons'
 import { APP_NAME, APP_SUBTITLE } from '../../shared/appInfo'
-import type { InstanceMeta, ScanResult, ThemeMode, WebAppInfo } from '../../shared/types'
+import type {
+  DockerContainerInfo,
+  InstanceMeta,
+  ScanResult,
+  ThemeMode,
+  WebAppInfo
+} from '../../shared/types'
 import appIcon from './assets/app-icon.png'
 import { api } from './api'
+import CommandPalette from './components/CommandPalette'
+import DockerPane from './components/DockerPane'
+import SqliteFilePane from './components/SqliteFilePane'
 import InstancePane from './components/InstancePane'
 import ManualAddModal from './components/ManualAddModal'
 import SettingsModal from './components/SettingsModal'
@@ -16,6 +30,8 @@ import Welcome from './components/Welcome'
 import {
   cleanError,
   databaseKey,
+  tableKey,
+  dockerKey,
   formatTime,
   instanceKey,
   parseSelection,
@@ -35,6 +51,7 @@ export default function App({
   const { token } = theme.useToken()
   const [instances, setInstances] = useState<InstanceMeta[]>([])
   const [webApps, setWebApps] = useState<WebAppInfo[]>([])
+  const [dockerContainers, setDockerContainers] = useState<DockerContainerInfo[]>([])
   const [scanning, setScanning] = useState(false)
   const [scanned, setScanned] = useState<Pick<
     ScanResult,
@@ -44,6 +61,7 @@ export default function App({
   const [expandedKeys, setExpandedKeys] = useState<string[]>([])
   const [addOpen, setAddOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
 
   const runScan = useCallback(async () => {
     setScanning(true)
@@ -57,7 +75,7 @@ export default function App({
       })
       setSelectedKey((previous) => {
         const current = parseSelection(previous)
-        if (!current || current.type === 'web') return previous
+        if (!current || current.type === 'web' || current.type === 'docker') return previous
         return result.instances.some((instance) => instance.id === current.instanceId)
           ? previous
           : null
@@ -73,10 +91,28 @@ export default function App({
     runScan()
   }, [runScan])
 
+  useEffect(() => {
+    let cancelled = false
+    const load = (): void => {
+      api.docker
+        .list()
+        .then((list) => {
+          if (!cancelled) setDockerContainers(list)
+        })
+        .catch(() => {})
+    }
+    load()
+    const timer = setInterval(load, 6000)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [])
+
   const portCount = instances.length + webApps.length
   const selection = parseSelection(selectedKey)
   const selectedInstance = useMemo(() => {
-    if (!selection || selection.type === 'web') return undefined
+    if (!selection || selection.type === 'web' || selection.type === 'docker') return undefined
     return instances.find((instance) => instance.id === selection.instanceId)
   }, [instances, selection])
 
@@ -99,6 +135,12 @@ export default function App({
         )
         return
       }
+      if (next.type === 'docker') {
+        setExpandedKeys((previous) =>
+          previous.includes('group|docker') ? previous : [...previous, 'group|docker']
+        )
+        return
+      }
       const target = instances.find((instance) => instance.id === next.instanceId)
       setExpandedKeys((previous) => {
         const keys = new Set(previous)
@@ -116,6 +158,10 @@ export default function App({
   useEffect(() => {
     const offNavigate = api.onNavigate((port) => navigate(webKey(port)))
     const offOpenSettings = api.onOpenSettings(() => setSettingsOpen(true))
+    const offOpenPalette = api.onOpenPalette(() => setPaletteOpen(true))
+    const offWebApps = api.web.onAppsUpdated((event) => {
+      setWebApps(event.apps)
+    })
     const offScanResult = api.onScanResult((result) => {
       setInstances(result.instances)
       setWebApps(result.webApps)
@@ -125,7 +171,7 @@ export default function App({
       })
       setSelectedKey((previous) => {
         const current = parseSelection(previous)
-        if (!current || current.type === 'web') return previous
+        if (!current || current.type === 'web' || current.type === 'docker') return previous
         return result.instances.some((instance) => instance.id === current.instanceId)
           ? previous
           : null
@@ -134,9 +180,22 @@ export default function App({
     return () => {
       offNavigate()
       offOpenSettings()
+      offOpenPalette()
+      offWebApps()
       offScanResult()
     }
   }, [navigate])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setPaletteOpen(true)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const handleTreeSelect = useCallback((key: string) => {
     setSelectedKey(key)
@@ -155,7 +214,10 @@ export default function App({
         setInstances((previous) => previous.filter((instance) => instance.id !== instanceId))
         setSelectedKey((previous) => {
           const current = parseSelection(previous)
-          return current && current.type !== 'web' && current.instanceId === instanceId
+          return current &&
+        current.type !== 'web' &&
+        current.type !== 'docker' &&
+        current.instanceId === instanceId
             ? null
             : previous
         })
@@ -193,6 +255,15 @@ export default function App({
   )
 
   const content = (() => {
+    if (selection?.type === 'docker') {
+      return (
+        <DockerPane
+          containers={dockerContainers}
+          focusId={selection.containerId}
+          onUpdated={setDockerContainers}
+        />
+      )
+    }
     if (selection?.type === 'web') {
       return (
         <WebAppsPane
@@ -203,6 +274,20 @@ export default function App({
       )
     }
     if (selection?.type === 'instance' && selectedInstance) {
+      if (selectedInstance.kind === 'sqlite') {
+        return (
+          <SqliteFilePane
+            instance={selectedInstance}
+            onOpenTable={(table) => navigate(tableKey(selectedInstance.id, 'main', table))}
+            onRemoved={() => {
+              setInstances((previous) =>
+                previous.filter((item) => item.id !== selectedInstance.id)
+              )
+              setSelectedKey(null)
+            }}
+          />
+        )
+      }
       return (
         <InstancePane
           key={selectedInstance.id}
@@ -214,6 +299,32 @@ export default function App({
       )
     }
     if (selection?.type === 'database' && selectedInstance) {
+      if (selectedInstance.kind === 'sqlite') {
+        return (
+          <SqliteFilePane
+            instance={selectedInstance}
+            onOpenTable={(table) => navigate(tableKey(selectedInstance.id, 'main', table))}
+            onRemoved={() => {
+              setInstances((previous) =>
+                previous.filter((item) => item.id !== selectedInstance.id)
+              )
+              setSelectedKey(null)
+            }}
+          />
+        )
+      }
+      if (selectedInstance.kind === 'redis' && selectedInstance.status === 'ready') {
+        return (
+          <InstancePane
+            key={`${selectedInstance.id}:${selection.database}`}
+            instance={selectedInstance}
+            initialDb={Number(selection.database)}
+            onUpdated={handleUpdated}
+            onOpenDatabase={(instanceId, database) => navigate(databaseKey(instanceId, database))}
+            onRemoveManual={handleRemoveManual}
+          />
+        )
+      }
       if (selectedInstance.status !== 'ready') {
         return (
           <InstancePane
@@ -234,6 +345,17 @@ export default function App({
       )
     }
     if (selection?.type === 'table' && selectedInstance) {
+      if (selectedInstance.kind === 'sqlite' && selectedInstance.status === 'ready') {
+        return (
+          <MysqlTablePane
+            key={selectedKey}
+            source="sqlite"
+            instance={selectedInstance}
+            database="main"
+            table={selection.table}
+          />
+        )
+      }
       if (selectedInstance.status !== 'ready') {
         return (
           <InstancePane
@@ -313,8 +435,14 @@ export default function App({
               <span className="header-status-time mono">{formatTime(scanned.scannedAt)}</span>
             </div>
           ) : null}
+          <Button
+            title="搜索（⌘K）"
+            aria-label="搜索"
+            icon={<SearchOutlined />}
+            onClick={() => setPaletteOpen(true)}
+          />
           <Button icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>
-            添加连接
+            新建
           </Button>
           <Button type="primary" icon={<ReloadOutlined />} loading={scanning} onClick={runScan}>
             重新扫描
@@ -332,12 +460,14 @@ export default function App({
               <Sidebar
                 instances={sortedInstances}
                 webApps={webApps}
+                dockerContainers={dockerContainers}
                 selectedKey={selectedKey}
                 expandedKeys={expandedKeys}
                 onSelect={handleTreeSelect}
                 onExpand={setExpandedKeys}
                 onToggleGroup={toggleGroup}
                 onError={(text) => message.error(text)}
+                onSearch={() => setPaletteOpen(true)}
               />
               <div
                 className="sidebar-footer"
@@ -358,13 +488,24 @@ export default function App({
           </Splitter.Panel>
 
           <Splitter.Panel style={{ overflow: 'hidden' }}>
-            <main className="content" style={{ background: token.colorBgLayout }}>
+            <main className="content">
               {content}
             </main>
           </Splitter.Panel>
         </Splitter>
       </div>
 
+      <CommandPalette
+        open={paletteOpen}
+        instances={instances}
+        webApps={webApps}
+        onClose={() => setPaletteOpen(false)}
+        onNavigate={(key) => navigate(key)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onAddConnection={() => setAddOpen(true)}
+        onRescan={() => void runScan()}
+        onOpenWeb={() => navigate(webKey())}
+      />
       <ManualAddModal open={addOpen} onClose={() => setAddOpen(false)} onAdded={handleAdded} />
       <SettingsModal
         open={settingsOpen}
@@ -372,6 +513,7 @@ export default function App({
         onThemeModeChange={onThemeModeChange}
         onClose={() => setSettingsOpen(false)}
         onWebAppsUpdated={handleWebAppsUpdated}
+        onScan={runScan}
       />
     </div>
   )

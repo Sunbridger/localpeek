@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import { app, safeStorage } from 'electron'
 import {
   copyFileSync,
   cpSync,
@@ -46,10 +46,68 @@ export interface PersistedConfig {
   manual: StoredManualConnection[]
   credentials: Record<string, StoredCredential>
   webHistory: StoredWebHistoryEntry[]
+  sqliteFiles: string[]
   settings: AppSettings
 }
 
 let cache: PersistedConfig | null = null
+
+const SECRET_PREFIX = 'enc:v1:'
+
+/** 用系统钥匙串加密凭据；不可用时保持明文，避免写入不可恢复的数据。 */
+function encryptSecret(value: string): string {
+  if (!value || value.startsWith(SECRET_PREFIX)) return value
+  try {
+    if (safeStorage.isEncryptionAvailable()) {
+      return `${SECRET_PREFIX}${safeStorage.encryptString(value).toString('base64')}`
+    }
+  } catch {
+    // 钥匙串尚未就绪时退化为明文
+  }
+  return value
+}
+
+function decryptSecret(value: string): string {
+  if (!value.startsWith(SECRET_PREFIX)) return value
+  try {
+    const encrypted = Buffer.from(value.slice(SECRET_PREFIX.length), 'base64')
+    return safeStorage.decryptString(encrypted)
+  } catch {
+    return ''
+  }
+}
+
+function decryptCredentials(
+  credentials: Record<string, StoredCredential>
+): Record<string, StoredCredential> {
+  const result: Record<string, StoredCredential> = {}
+  for (const [id, credential] of Object.entries(credentials)) {
+    result[id] = {
+      ...credential,
+      password:
+        typeof credential.password === 'string'
+          ? decryptSecret(credential.password)
+          : credential.password
+    }
+  }
+  return result
+}
+
+function encryptCredentials(
+  credentials: Record<string, StoredCredential>
+): Record<string, StoredCredential> {
+  const result: Record<string, StoredCredential> = {}
+  for (const [id, credential] of Object.entries(credentials)) {
+    result[id] = {
+      ...credential,
+      password:
+        typeof credential.password === 'string'
+          ? encryptSecret(credential.password)
+          : credential.password
+    }
+  }
+  return result
+}
 
 export function configPath(): string {
   return join(app.getPath('userData'), CONFIG_FILE_NAME)
@@ -61,6 +119,7 @@ function emptyConfig(): PersistedConfig {
     manual: [],
     credentials: {},
     webHistory: [],
+    sqliteFiles: [],
     settings: sanitizeSettings(DEFAULT_SETTINGS)
   }
 }
@@ -111,8 +170,13 @@ export function loadConfig(): PersistedConfig {
     cache = {
       version: 2,
       manual: Array.isArray(raw.manual) ? raw.manual : [],
-      credentials: raw.credentials && typeof raw.credentials === 'object' ? raw.credentials : {},
+      credentials: decryptCredentials(
+        raw.credentials && typeof raw.credentials === 'object' ? raw.credentials : {}
+      ),
       webHistory: Array.isArray(raw.webHistory) ? raw.webHistory : [],
+      sqliteFiles: Array.isArray(raw.sqliteFiles)
+        ? raw.sqliteFiles.filter((item): item is string => typeof item === 'string').slice(0, 200)
+        : [],
       settings: sanitizeSettings(raw.settings)
     }
   } catch {
@@ -124,7 +188,11 @@ export function loadConfig(): PersistedConfig {
 export function saveConfig(): void {
   if (!cache) return
   try {
-    writeFileSync(configPath(), JSON.stringify(cache, null, 2), { mode: 0o600 })
+    const persisted: PersistedConfig = {
+      ...cache,
+      credentials: encryptCredentials(cache.credentials)
+    }
+    writeFileSync(configPath(), JSON.stringify(persisted, null, 2), { mode: 0o600 })
   } catch (error) {
     console.error('[LocalPeek] 保存配置失败', error)
   }

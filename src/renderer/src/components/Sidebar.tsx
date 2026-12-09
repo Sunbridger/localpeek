@@ -2,18 +2,30 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Tooltip, Tree } from 'antd'
 import type { TreeDataNode } from 'antd'
 import {
+  ContainerOutlined,
   DatabaseOutlined,
+  FileTextOutlined,
   GlobalOutlined,
+  SearchOutlined,
   TableOutlined,
   ThunderboltOutlined
 } from '@ant-design/icons'
-import type { DbKind, InstanceMeta, WebAppInfo, WebAppRole } from '../../../shared/types'
+import type {
+  DbKind,
+  DockerContainerInfo,
+  InstanceMeta,
+  WebAppInfo,
+  WebAppRole
+} from '../../../shared/types'
 import { api } from '../api'
 import {
   cleanError,
   databaseKey,
+  dockerKey,
   instanceKey,
   parseSelection,
+  shortFileName,
+  shortParentPath,
   tableKey,
   webKey
 } from '../utils'
@@ -21,12 +33,14 @@ import {
 interface SidebarProps {
   instances: InstanceMeta[]
   webApps: WebAppInfo[]
+  dockerContainers: DockerContainerInfo[]
   selectedKey: string | null
   expandedKeys: string[]
   onSelect: (key: string) => void
   onExpand: (keys: string[]) => void
   onToggleGroup: (key: string) => void
   onError: (message: string) => void
+  onSearch: () => void
 }
 
 const ROLE_LABEL: Record<WebAppRole, string> = {
@@ -61,12 +75,27 @@ function InstanceTitle({ instance }: { instance: InstanceMeta }) {
     .filter(Boolean)
     .join(' · ')
   return (
-    <span className="tree-node">
+    <span className="tree-node tree-node-two-line">
       <Tooltip title={detail} placement="right">
         <span className={`status-dot status-${instance.status}`} />
       </Tooltip>
-      <span className="tree-label">{instance.label}</span>
-      <span className="tree-port">:{instance.port}</span>
+      <span className="tree-lines">
+        <span className="tree-line-1">
+          <span className="tree-label">{shortFileName(instance.label, 24)}</span>
+        </span>
+        <span className="tree-line-2">
+          {instance.kind === 'sqlite' ? (
+            <span className="mono tree-path">{shortParentPath(instance.path, 28)}</span>
+          ) : (
+            <>
+              <span className="mono">:{instance.port}</span>
+              <span className="tree-sep">·</span>
+              <span>{statusText(instance.status)}</span>
+              {viaText ? <span className="muted"> · {viaText}</span> : null}
+            </>
+          )}
+        </span>
+      </span>
     </span>
   )
 }
@@ -74,12 +103,14 @@ function InstanceTitle({ instance }: { instance: InstanceMeta }) {
 export default function Sidebar({
   instances,
   webApps,
+  dockerContainers,
   selectedKey,
   expandedKeys,
   onSelect,
   onExpand,
   onToggleGroup,
-  onError
+  onError,
+  onSearch
 }: SidebarProps) {
   const [childrenMap, setChildrenMap] = useState<Record<string, TreeDataNode[]>>({})
   const loadingRef = useRef(new Set<string>())
@@ -92,7 +123,9 @@ export default function Sidebar({
 
   const buildInstanceNode = (instance: InstanceMeta): TreeDataNode => {
     const key = instanceKey(instance.id)
-    const expandable = instance.kind === 'mysql' && instance.status === 'ready'
+    const expandable =
+      (instance.kind === 'mysql' || instance.kind === 'redis' || instance.kind === 'sqlite') &&
+      instance.status === 'ready'
     const node: TreeDataNode = {
       key,
       title: <InstanceTitle instance={instance} />,
@@ -105,13 +138,14 @@ export default function Sidebar({
   const treeData: TreeDataNode[] = useMemo(() => {
     const groups: Array<{ kind: DbKind; label: string }> = [
       { kind: 'mysql', label: 'MySQL' },
-      { kind: 'redis', label: 'Redis' }
+      { kind: 'redis', label: 'Redis' },
+      { kind: 'sqlite', label: 'SQLite' }
     ]
 
     const groupTitle = (
       groupKey: string,
       label: string,
-      count: number,
+      summary: string,
       icon: React.ReactNode
     ) => {
       const expanded = expandedKeys.includes(groupKey)
@@ -120,7 +154,9 @@ export default function Sidebar({
           ? 'tree-group-mysql'
           : groupKey === 'group|redis'
             ? 'tree-group-redis'
-            : 'tree-group-web'
+            : groupKey === 'group|docker'
+              ? 'tree-group-docker'
+              : 'tree-group-web'
       return (
         <span
           className={`tree-group ${kindClass}${expanded ? ' tree-group-expanded' : ''}`}
@@ -132,8 +168,13 @@ export default function Sidebar({
           }}
         >
           <span className="tree-group-icon">{icon}</span>
-          <span className="tree-group-label">{label}</span>
-          <span className="tree-count">{count}</span>
+          <span className="tree-group-text">
+            <span className="tree-group-label">{label}</span>
+            <span className="tree-group-summary">{summary}</span>
+          </span>
+          <span className="tree-group-chevron" aria-hidden="true">
+            {expanded ? '▾' : '▸'}
+          </span>
         </span>
       )
     }
@@ -158,8 +199,24 @@ export default function Sidebar({
         title: groupTitle(
           `group|${kind}`,
           label,
-          groupInstances.length,
-          kind === 'mysql' ? <DatabaseOutlined /> : <ThunderboltOutlined />
+          kind === 'sqlite'
+            ? `${groupInstances.length} 文件${
+                groupInstances.filter((item) => item.status === 'ready').length > 0
+                  ? ` · ${groupInstances.filter((item) => item.status === 'ready').length} 可读`
+                  : ''
+              }`
+            : `${groupInstances.length} 实例${
+                groupInstances.filter((item) => item.status === 'ready').length > 0
+                  ? ` · ${groupInstances.filter((item) => item.status === 'ready').length} 已连接`
+                  : ''
+              }`,
+          kind === 'mysql' ? (
+            <DatabaseOutlined />
+          ) : kind === 'sqlite' ? (
+            <FileTextOutlined />
+          ) : (
+            <ThunderboltOutlined />
+          )
         ),
         children
       }
@@ -171,30 +228,24 @@ export default function Sidebar({
             key: webKey(app.port),
             isLeaf: true,
             title: (
-              <Tooltip
-                title={[
-                  app.online ? '在线' : '已离线',
-                  ROLE_LABEL[app.role],
-                  app.title,
-                  app.commandLine || app.command
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-                placement="right"
-              >
-                <span className="tree-node">
-                  <span
-                    className={`status-dot ${app.online ? 'status-ready' : 'status-offline'}`}
-                  />
-                  <span className="tree-label web-project-label">
+              <span className="tree-node tree-node-two-line">
+                <span
+                  className={`status-dot ${app.online ? 'status-ready' : 'status-offline'}`}
+                />
+                <span className="tree-lines">
+                  <span className="tree-line-1">
                     <span className="web-project-name">{app.project || '未识别项目'}</span>
-                    <span className="mono">:{app.port}</span>
+                    <span className={`web-role-text web-role-${app.role}`}>
+                      {ROLE_LABEL[app.role]}
+                    </span>
                   </span>
-                  <span className={`web-role-text web-role-${app.role}`}>
-                    {ROLE_LABEL[app.role]}
+                  <span className="tree-line-2">
+                    <span className="mono">:{app.port}</span>
+                    <span className="tree-sep">·</span>
+                    <span>{app.online ? '在线' : '已离线'}</span>
                   </span>
                 </span>
-              </Tooltip>
+              </span>
             )
           }))
         : [
@@ -210,13 +261,68 @@ export default function Sidebar({
     const webGroup: TreeDataNode = {
       key: 'group|web',
       selectable: false,
-      title: groupTitle('group|web', 'Web 应用', webApps.length, <GlobalOutlined />),
+      title: groupTitle(
+        'group|web',
+        'Web 应用',
+        `${webApps.length} 服务${
+          webApps.filter((app) => app.online).length > 0
+            ? ` · ${webApps.filter((app) => app.online).length} 在线`
+            : ''
+        }`,
+        <GlobalOutlined />
+      ),
       children: webChildren
     }
 
-    return [...databaseGroups, webGroup]
+    const dockerGroup: TreeDataNode | null =
+      dockerContainers.length > 0
+        ? {
+            key: 'group|docker',
+            selectable: false,
+            title: groupTitle(
+              'group|docker',
+              'Docker',
+              `${dockerContainers.length} 容器${
+                dockerContainers.filter((item) => item.state === 'running').length > 0
+                  ? ` · ${dockerContainers.filter((item) => item.state === 'running').length} 运行`
+                  : ''
+              }`,
+              <ContainerOutlined />
+            ),
+            children: dockerContainers.map((container) => ({
+              key: dockerKey(container.id),
+              isLeaf: true,
+              title: (
+                <span className="tree-node tree-node-two-line">
+                  <span
+                    className={`status-dot ${
+                      container.state === 'running' ? 'status-ready' : 'status-offline'
+                    }`}
+                  />
+                  <span className="tree-lines">
+                    <span className="tree-line-1">
+                      <span className="tree-label">{container.name}</span>
+                      <span
+                        className={`tree-state-pill ${
+                          container.state === 'running' ? 'is-online' : ''
+                        }`}
+                      >
+                        {container.state === 'running' ? '运行中' : '已停止'}
+                      </span>
+                    </span>
+                    <span className="tree-line-2 mono">{container.image}</span>
+                  </span>
+                </span>
+              )
+            }))
+          }
+        : null
+
+    return dockerGroup
+      ? [...databaseGroups, webGroup, dockerGroup]
+      : [...databaseGroups, webGroup]
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [instances, childrenMap, webApps, onToggleGroup, expandedKeys])
+  }, [instances, childrenMap, webApps, dockerContainers, onToggleGroup, expandedKeys])
 
   const databaseNode = (
     instanceId: string,
@@ -262,6 +368,75 @@ export default function Sidebar({
                   isLeaf: true
                 }
               ]
+      }))
+    } catch (error) {
+      onError(cleanError(error))
+    } finally {
+      loadingRef.current.delete(key)
+    }
+  }
+
+  const ensureRedisDbs = async (instanceId: string): Promise<void> => {
+    const key = instanceKey(instanceId)
+    if (childrenMap[key] || loadingRef.current.has(key)) return
+    const instance = instanceById.get(instanceId)
+    if (!instance || instance.kind !== 'redis' || instance.status !== 'ready') return
+    loadingRef.current.add(key)
+    try {
+      const settings = await api.settings()
+      setChildrenMap((prev) => ({
+        ...prev,
+        [key]: Array.from({ length: settings.redisDbs }, (_, index) => ({
+          key: databaseKey(instanceId, String(index)),
+          title: (
+            <span className="tree-node">
+              <DatabaseOutlined style={{ fontSize: 13, opacity: 0.7 }} />
+              <span className="tree-label">db {index}</span>
+            </span>
+          ),
+          isLeaf: true
+        }))
+      }))
+    } catch (error) {
+      onError(cleanError(error))
+    } finally {
+      loadingRef.current.delete(key)
+    }
+  }
+
+  const ensureSqliteTables = async (instanceId: string): Promise<void> => {
+    const key = instanceKey(instanceId)
+    if (childrenMap[key] || loadingRef.current.has(key)) return
+    const instance = instanceById.get(instanceId)
+    if (!instance || instance.kind !== 'sqlite' || instance.status !== 'ready') return
+    loadingRef.current.add(key)
+    try {
+      const tables = await api.sqlite.tables(instanceId)
+      const tableNodes: TreeDataNode[] =
+        tables.length > 0
+          ? tables.map((item) => ({
+              key: tableKey(instanceId, 'main', item.name),
+              title: (
+                <span className="tree-node">
+                  <TableOutlined style={{ fontSize: 12, opacity: 0.7 }} />
+                  <span className="tree-label">{item.name}</span>
+                  {item.engine === 'view' ? <span className="tree-port">视图</span> : null}
+                </span>
+              ),
+              isLeaf: true
+            }))
+          : [
+              {
+                key: `${key}|empty`,
+                title: <span className="muted">暂无数据表</span>,
+                disabled: true,
+                selectable: false,
+                isLeaf: true
+              }
+            ]
+      setChildrenMap((prev) => ({
+        ...prev,
+        [key]: [databaseNode(instanceId, 'main', tableNodes)]
       }))
     } catch (error) {
       onError(cleanError(error))
@@ -321,10 +496,22 @@ export default function Sidebar({
     const selection = parseSelection(selectedKey)
     if (!selection) return
     if (selection.type === 'instance') {
-      void ensureDatabases(selection.instanceId)
+      const instance = instanceById.get(selection.instanceId)
+      if (instance?.kind === 'sqlite') void ensureSqliteTables(selection.instanceId)
+      else if (instance?.kind === 'redis') void ensureRedisDbs(selection.instanceId)
+      else void ensureDatabases(selection.instanceId)
       return
     }
     if (selection.type === 'database' || selection.type === 'table') {
+      const instance = instanceById.get(selection.instanceId)
+      if (instance?.kind === 'sqlite') {
+        void ensureSqliteTables(selection.instanceId)
+        return
+      }
+      if (instance?.kind === 'redis') {
+        void ensureRedisDbs(selection.instanceId)
+        return
+      }
       void ensureDatabases(selection.instanceId)
       void ensureTables(selection.instanceId, selection.database)
     }
@@ -335,7 +522,10 @@ export default function Sidebar({
     const selection = parseSelection(String(node.key))
     if (!selection) return
     if (selection.type === 'instance') {
-      await ensureDatabases(selection.instanceId)
+      const instance = instanceById.get(selection.instanceId)
+      if (instance?.kind === 'sqlite') await ensureSqliteTables(selection.instanceId)
+      else if (instance?.kind === 'redis') await ensureRedisDbs(selection.instanceId)
+      else await ensureDatabases(selection.instanceId)
     } else if (selection.type === 'database') {
       await ensureTables(selection.instanceId, selection.database)
     }
@@ -343,6 +533,11 @@ export default function Sidebar({
 
   return (
     <div className="sidebar-scroll">
+      <button type="button" className="sidebar-search" onClick={onSearch}>
+        <SearchOutlined />
+        <span className="sidebar-search-text">搜索项目、容器</span>
+        <kbd>⌘K</kbd>
+      </button>
       <Tree
         blockNode
         expandAction="click"

@@ -6,7 +6,7 @@
     <title>LocalPeek — 本机开发环境，一眼看全</title>
     <meta
       name="description"
-      content="LocalPeek 自动发现本机的 Redis、MySQL 和正在运行的 Web 开发服务。只读浏览数据、查看进程与实时日志。macOS 免费开源。"
+      content="LocalPeek 自动发现本机的 MySQL、Redis、SQLite、Web 开发服务与 Docker 容器。只读浏览数据、查看进程与实时日志。macOS 免费开源。"
     />
     <meta name="theme-color" content="#f6f3ec" />
     <link rel="canonical" href="https://sunbridger.github.io/localpeek/" />
@@ -15,7 +15,7 @@
     <meta property="og:title" content="LocalPeek — 本机开发环境，一眼看全" />
     <meta
       property="og:description"
-      content="自动发现本机 Redis、MySQL 与 Web 开发服务，只读浏览数据、查看进程与实时日志。macOS 免费开源。"
+      content="自动发现本机 MySQL、Redis、SQLite、Web 服务与 Docker 容器，只读浏览数据、查看进程与实时日志。macOS 免费开源。"
     />
     <meta property="og:url" content="https://sunbridger.github.io/localpeek/" />
     <meta property="og:image" content="https://sunbridger.github.io/localpeek/assets/home.png" />
@@ -23,7 +23,7 @@
     <meta name="twitter:title" content="LocalPeek — 本机开发环境，一眼看全" />
     <meta
       name="twitter:description"
-      content="自动发现本机 Redis、MySQL 与 Web 开发服务，只读浏览数据、查看进程与实时日志。"
+      content="自动发现本机 MySQL、Redis、SQLite、Web 服务与 Docker 容器，只读浏览数据、查看进程与实时日志。"
     />
     <link rel="stylesheet" href="styles.css" />
   </head>
@@ -81,13 +81,13 @@
             <p class="eyebrow"><span class="dot"></span>macOS · 本地开发工具 · MIT 开源</p>
             <h1>本机开发环境，<br /><span class="mark">一眼看全。</span></h1>
             <p class="lead">
-              LocalPeek 自动发现你电脑上的 Redis、MySQL 和正在运行的 Web 服务。只读浏览数据，实时查看进程日志，
-              不用再在终端、数据库客户端和进程管理器之间来回切换。
+              LocalPeek 自动发现你电脑上的 MySQL、Redis、SQLite、Web 服务与 Docker 容器。只读浏览数据，实时查看进程日志，
+              启动、停止与重启都在一个窗口里完成。
             </p>
             <div class="hero-actions">
               <a
                 class="btn btn-primary"
-                href="https://github.com/Sunbridger/localpeek/releases/latest/download/LocalPeek-0.1.3-arm64.dmg"
+                href="https://github.com/Sunbridger/localpeek/releases/latest/download/LocalPeek-0.2.0-arm64.dmg"
               >
                 <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
                   <path d="M12 3v11m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
@@ -112,7 +112,7 @@
                 height="990"
               />
             </figure>
-            <div class="shot-meta"><span>本机概览 · 服务与最近发现</span><span>MySQL · Redis · Web</span></div>
+            <div class="shot-meta"><span>本机概览 · 服务与最近发现</span><span>MySQL · Redis · SQLite · Docker</span></div>
           </div>
         </div>
 
@@ -120,9 +120,10 @@
           <ul class="strip reveal" aria-label="产品能力">
             <li>MySQL</li>
             <li>Redis</li>
+            <li>SQLite</li>
             <li>Web 服务</li>
+            <li>Docker</li>
             <li>实时日志</li>
-            <li>只读</li>
           </ul>
         </div>
       </section>
@@ -187,7 +188,7 @@
           <div class="section-head reveal">
             <p class="section-label">02 / 功能</p>
             <h2>打开就有答案。</h2>
-            <p class="section-lead">四个日常动作，一个窗口完成。</p>
+            <p class="section-lead">数据库、服务、容器，一个窗口完成。</p>
           </div>
 
           <article class="feature reveal">
@@ -196,12 +197,13 @@
               <h3>数据库，只读但够用。</h3>
               <p>
                 点库、点表，直接翻。排序、每页行数、关键词搜索和 WHERE 条件都在；
-                每张表上次的设置会被记住，下次回来还是原样。
+                每张表上次的设置会被记住，下次回来还是原样；支持只读 SQL 查询与 CSV / JSON 导出。
               </p>
               <ul class="checks">
                 <li>每张表独立的排序与筛选记忆</li>
                 <li>长字段点击在底部查看，支持字符串 / JSON 视图</li>
                 <li>双击行查看整行详情</li>
+                <li>只读 SQL 查询，最多 1000 行，保留最近历史</li>
               </ul>
             </div>
             <figure class="shot">
@@ -217,12 +219,13 @@
               <h3>先看值，再决定点不点进去。</h3>
               <p>
                 键列表直接带 Value 预览。长字符串和 JSON 点击后在底部看完整内容，
-                集合类型显示数量摘要，不用为了确认一个 key 反复点开详情。
+                集合类型显示数量摘要；支持按类型筛选、按内存 / TTL / Key 排序。
               </p>
               <ul class="checks">
                 <li>string 显示前 160 字符，长值 / JSON 一键打开</li>
                 <li>hash / list / set / zset / stream 显示数量摘要</li>
                 <li>JSON 视图带语法高亮与逐层折叠</li>
+                <li>按类型筛选，按内存 / TTL / Key 排序</li>
               </ul>
             </div>
             <figure class="shot">
@@ -238,12 +241,13 @@
               <h3>端口、进程、项目，在一个页面。</h3>
               <p>
                 自动识别本机开发服务，项目名从 git 仓库 / package.json 等项目根向上推导。
-                识别不到时显示「未识别项目」，点项目名旁的铅笔即可手动命名或合并。
+                项目头直接显示 git 分支、框架与 CPU / 内存，服务上下线自动刷新并弹出通知。
               </p>
               <ul class="checks">
-                <li>按项目分组，无合并单元格、无横向滚动</li>
+                <li>按项目分组的紧凑列表，无列头、无横向滚动</li>
                 <li>项目头支持重命名、合并，覆盖保存在本机</li>
-                <li>菜单栏常驻：关闭窗口后保留当前页面</li>
+                <li>服务掉线自动通知，点击回到对应端口</li>
+                <li>⌘K 搜索项目、端口、数据库或操作</li>
                 <li>终端启动的服务可「重启并捕获输出」</li>
                 <li>设置里检查更新，自动下载并替换安装</li>
               </ul>
@@ -266,6 +270,8 @@
               <ul class="checks">
                 <li>点击「进程」展开，再次点击收起</li>
                 <li>最多 4 个面板，各自独立实时跟随</li>
+                <li>关键词过滤与高亮、暂停跟随、ANSI 颜色</li>
+                <li>复制当前视图或导出 .log</li>
                 <li>终端启动的进程可「重启并捕获输出」</li>
               </ul>
             </div>
@@ -292,6 +298,25 @@
             <div class="detail">
               <p class="detail-kicker">菜单栏常驻</p>
               <p>红叉只隐藏窗口，当前页面和日志面板不丢；⌘Q 才退出。</p>
+            </div>
+          </div>
+
+          <div class="details-band reveal">
+            <div class="detail">
+              <p class="detail-kicker">SQLite</p>
+              <p>打开本地 .db / .sqlite 文件，只读浏览表与视图，支持 SQL 查询与导出。</p>
+            </div>
+            <div class="detail">
+              <p class="detail-kicker">Docker</p>
+              <p>按 Compose 项目查看容器，启动 / 停止 / 重启、跟随日志、复制命令。</p>
+            </div>
+            <div class="detail">
+              <p class="detail-kicker">SQLite 自动发现</p>
+              <p>在设置中指定父目录，按深度与大小限制扫描，结果先预览后添加。</p>
+            </div>
+            <div class="detail">
+              <p class="detail-kicker">⌘K 命令面板</p>
+              <p>搜索项目、端口、数据库与操作；⌘⇧L 在任意应用前唤起。</p>
             </div>
           </div>
         </div>
@@ -417,12 +442,12 @@
               <div class="step-body">
                 <h3>等它自动发现</h3>
                 <p>
-                  左侧会出现 <span class="kbd">MySQL</span>、<span class="kbd">Redis</span> 和
-                  <span class="kbd">Web 应用</span>。看到绿色圆点，就说明服务在线。
+                  左侧会出现 <span class="kbd">MySQL</span>、<span class="kbd">Redis</span>、<span class="kbd">SQLite</span>、
+                  <span class="kbd">Web 应用</span> 与 <span class="kbd">Docker</span>。看到绿色圆点，就说明服务在线。
                   如果列表是空的，点右上角 <span class="kbd">重新扫描</span>。
                 </p>
                 <div class="hint">
-                  自动发现只扫描本机。远程数据库可以点「添加连接」手动填写 host、端口和账号密码。
+                  自动发现只扫描本机。远程数据库可以点「新建」手动填写 host、端口和账号密码；SQLite 直接选择文件。
                 </div>
               </div>
             </li>
@@ -432,7 +457,7 @@
                 <h3>看数据</h3>
                 <p>
                   点左侧的数据库端口，再点数据库、点表名，右侧就会显示数据。
-                  可以排序、翻页、加 WHERE 条件。点击带颜色的长字段，底部会出现完整内容面板。
+                  可以排序、翻页、加 WHERE 条件；SQLite 文件展开后直接从 <span class="kbd">main</span> 进入表。
                 </p>
               </div>
             </li>
@@ -441,7 +466,7 @@
               <div class="step-body">
                 <h3>看服务与日志</h3>
                 <p>
-                  点左侧 <span class="kbd">Web 应用</span>，表格里会列出项目、端口、进程和页面标题。
+                  点左侧 <span class="kbd">Web 应用</span>，列表里会列出项目、端口、进程和页面标题。
                   点某一行里的「进程」，底部会打开该端口的实时日志；再点一次收起。
                 </p>
                 <div class="hint">
@@ -464,7 +489,7 @@
               <li><strong>看不到任何服务：</strong>确认服务正在运行，再点右上角「重新扫描」。Docker 和 SSH 转发的端口只展示，不可关闭。</li>
               <li><strong>数据库连不上：</strong>在数据库页手动填写用户名和密码。凭据只保存在本机。</li>
               <li><strong>日志是空的：</strong>终端启动的进程需要「重启并捕获输出」；Docker / SSH 进程无法读取输出。</li>
-              <li><strong>想扫描别的端口：</strong>在配置文件的 <code>settings</code> 里调整端口区间，重启应用后生效。详见仓库 README。</li>
+              <li><strong>想扫描别的端口：</strong>在「设置 → 扫描范围」里调整端口区间，保存后立即重扫。详见仓库 README。</li>
             </ul>
             <a class="text-link" href="https://github.com/Sunbridger/localpeek#readme">查看完整 README <span aria-hidden="true">↗</span></a>
           </aside>
@@ -482,7 +507,7 @@
           <div class="security-grid">
             <article class="reveal">
               <h3>只读优先</h3>
-              <p>MySQL 只生成单条 SELECT，Redis 只发只读命令。唯一例外是你在确认后关闭或启动本机进程。</p>
+              <p>MySQL / SQLite 只生成单条 SELECT，Redis 只发只读命令。写操作仅限你确认后关闭 / 启动本机进程或 Docker 容器。</p>
             </article>
             <article class="reveal">
               <h3>本地运行</h3>
@@ -497,8 +522,8 @@
           <div class="caveat reveal">
             <h3>需要你知道的两件事</h3>
             <ul>
-              <li>数据库凭据以 0600 权限的<strong>明文</strong>保存在本机配置文件中，尚未接入系统钥匙串。</li>
-              <li>关闭 / 启动进程会在你确认后执行历史命令；请只对可信的本机服务使用。</li>
+              <li>数据库凭据使用系统钥匙串加密后写入 0600 权限的配置文件；系统加密不可用时才退回明文。</li>
+              <li>关闭 / 启动进程与 Docker 容器会在你确认后执行本机命令；请只对可信的服务使用。</li>
             </ul>
             <a class="text-link" href="https://github.com/Sunbridger/localpeek/blob/main/SECURITY.md">阅读完整安全说明 <span aria-hidden="true">↗</span></a>
           </div>
@@ -514,12 +539,13 @@
           <div class="config-copy reveal">
             <p>
               项目名按 git 仓库 / package.json 自动识别；识别不到时在项目头手动命名或合并。
-              扫描范围、Redis 数据库数量和历史条数通过配置文件调整，重启生效。
+              扫描范围、Redis 数据库数量、SQLite 扫描目录等可在「设置 → 扫描范围」中修改，保存后立即生效。
             </p>
             <ul>
               <li><code>settings.webPortRanges</code> 扩大或收窄 Web 服务扫描范围</li>
               <li><code>settings.redisDbs</code> 适配自定义的 Redis 数据库数量</li>
               <li><code>settings.webHistoryLimit</code> 控制离线端口历史保留条数</li>
+              <li><code>settings.sqliteDiscovery</code> 配置 SQLite 扫描目录、深度与大小上限</li>
               <li>项目重命名 / 合并覆盖保存在 <code>settings.projectOverrides</code></li>
             </ul>
             <a class="text-link" href="https://github.com/Sunbridger/localpeek#%E9%85%8D%E7%BD%AE">查看配置示例 <span aria-hidden="true">↗</span></a>
@@ -549,7 +575,7 @@
             </details>
             <details class="reveal">
               <summary>会修改我的数据库吗？</summary>
-              <p>不会。数据库访问是只读的，MySQL 查询只生成单条 SELECT。唯一的写操作是你在确认后关闭或启动本机进程。</p>
+              <p>不会。MySQL / SQLite 访问都是只读的，查询只生成单条 SELECT。写操作仅限你在确认后关闭 / 启动本机进程或 Docker 容器。</p>
             </details>
             <details class="reveal">
               <summary>为什么点进程看不到日志？</summary>
@@ -557,7 +583,7 @@
             </details>
             <details class="reveal">
               <summary>Docker / SSH 转发的端口能关闭吗？</summary>
-              <p>不能。它们只展示，不会被结束，日志也读不到。请在容器或隧道侧处理。</p>
+              <p>Docker 容器可以在「Docker」页启动 / 停止 / 重启；Docker / SSH 转发的 Web 端口本身仍只展示，不直接结束。</p>
             </details>
             <details class="reveal">
               <summary>数据会上传吗？</summary>
@@ -584,7 +610,7 @@
             <div class="hero-actions center">
               <a
                 class="btn btn-primary"
-                href="https://github.com/Sunbridger/localpeek/releases/latest/download/LocalPeek-0.1.3-arm64.dmg"
+                href="https://github.com/Sunbridger/localpeek/releases/latest/download/LocalPeek-0.2.0-arm64.dmg"
               >
                 <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
                   <path d="M12 3v11m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
@@ -593,7 +619,7 @@
               </a>
               <a class="btn btn-ghost" href="https://github.com/Sunbridger/localpeek">在 GitHub 查看</a>
             </div>
-            <p class="fine">v0.1.3 · 未签名构建 · 首次打开请右键 → 打开 · 仅 Apple Silicon</p>
+            <p class="fine">v0.2.0 · 未签名构建 · 首次打开请右键 → 打开 · 仅 Apple Silicon</p>
           </div>
         </div>
       </section>

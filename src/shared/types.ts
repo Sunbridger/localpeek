@@ -5,7 +5,7 @@ import type {
   UpdateProgress
 } from './update'
 
-export type DbKind = 'redis' | 'mysql'
+export type DbKind = 'redis' | 'mysql' | 'sqlite'
 
 export type ThemeMode = 'system' | 'light' | 'dark'
 
@@ -24,6 +24,10 @@ export interface InstanceMeta {
   kind: DbKind
   host: string
   port: number
+  /** SQLite 文件路径 */
+  path?: string
+  size?: number
+  mtime?: number
   source: 'scan' | 'docker' | 'manual'
   label: string
   /** 监听者身份：本机进程 / SSH 端口转发 / Docker */
@@ -46,6 +50,10 @@ export interface WebProcessInfo {
   cwd?: string
   killable: boolean
   killBlockedReason?: string
+  /** ps 采样：CPU / 内存占用百分比与运行时长 */
+  cpu?: number
+  mem?: number
+  uptime?: string
 }
 
 export interface WebAppInfo {
@@ -75,7 +83,24 @@ export interface WebAppInfo {
   killBlockedReason?: string
   /** 离线记录是否具备重启条件（有历史命令与目录） */
   startable?: boolean
+  /** 工作目录所在 git 仓库的当前分支 */
+  gitBranch?: string
+  /** 工作目录是否有未提交改动 */
+  gitDirty?: boolean
+  /** 从启动命令推断的框架名称 */
+  framework?: string
+  /** 主进程的 CPU / 内存百分比与运行时长 */
+  cpu?: number
+  mem?: number
+  uptime?: string
   lastSeenAt?: number
+}
+
+/** 后台监听端口变化后推送给渲染层的数据。 */
+export interface WebAppsChangedEvent {
+  apps: WebAppInfo[]
+  offline: WebAppInfo[]
+  online: WebAppInfo[]
 }
 
 export interface WebActionResult {
@@ -173,6 +198,63 @@ export interface MysqlQueryResult {
   sql: string
 }
 
+export interface DockerContainerInfo {
+  id: string
+  name: string
+  image: string
+  /** running / exited / created / paused 等 */
+  state: string
+  status: string
+  ports: string
+  composeProject?: string
+  composeService?: string
+}
+
+export interface DockerActionResult {
+  ok: boolean
+  message: string
+  containers: DockerContainerInfo[]
+}
+
+export interface DockerLogLinesEvent {
+  id: string
+  lines: string[]
+}
+
+export interface SqliteScanFile {
+  path: string
+  name: string
+  size: number
+  mtime: number
+}
+
+export interface SqliteScanSkip {
+  path: string
+  reason: string
+}
+
+export interface SqliteScanResult {
+  files: SqliteScanFile[]
+  skipped: SqliteScanSkip[]
+  visitedDirs: number
+  truncated: boolean
+  elapsedMs: number
+}
+
+export interface MysqlRunSqlInput {
+  instanceId: string
+  database: string
+  sql: string
+}
+
+export interface MysqlRunSqlResult {
+  columns: string[]
+  rows: Record<string, unknown>[]
+  sql: string
+  truncated: boolean
+  elapsedMs: number
+}
+
 export type RedisPreviewKind = 'text' | 'json' | 'summary'
 
 export interface RedisKeyInfo {
@@ -240,6 +322,7 @@ export interface LocalPeekApi {
   }
   onNavigate: (callback: (port: number) => void) => () => void
   onOpenSettings: (callback: () => void) => () => void
+  onOpenPalette: (callback: () => void) => () => void
   onScanResult: (callback: (result: ScanResult) => void) => () => void
   currentInstances: () => Promise<InstanceMeta[]>
   testConnection: (input: ManualConnectionInput) => Promise<TestConnectionResult>
@@ -252,6 +335,20 @@ export interface LocalPeekApi {
     columns: (instanceId: string, database: string, table: string) => Promise<MysqlColumnInfo[]>
     indexes: (instanceId: string, database: string, table: string) => Promise<MysqlIndexInfo[]>
     query: (input: MysqlQueryInput) => Promise<MysqlQueryResult>
+    runSql: (input: MysqlRunSqlInput) => Promise<MysqlRunSqlResult>
+  }
+  sqlite: {
+    pick: () => Promise<string | null>
+    pickDirectory: () => Promise<string | null>
+    discover: () => Promise<SqliteScanResult>
+    add: (path: string) => Promise<InstanceMeta>
+    addMany: (paths: string[]) => Promise<InstanceMeta[]>
+    remove: (instanceId: string) => Promise<void>
+    tables: (instanceId: string) => Promise<MysqlTableInfo[]>
+    columns: (instanceId: string, table: string) => Promise<MysqlColumnInfo[]>
+    indexes: (instanceId: string, table: string) => Promise<MysqlIndexInfo[]>
+    query: (input: MysqlQueryInput) => Promise<MysqlQueryResult>
+    runSql: (input: MysqlRunSqlInput) => Promise<MysqlRunSqlResult>
   }
   redis: {
     selectDb: (instanceId: string, db: number) => Promise<void>
@@ -260,16 +357,32 @@ export interface LocalPeekApi {
   }
   web: {
     scan: () => Promise<WebAppInfo[]>
+    metrics: () => Promise<WebAppInfo[]>
     kill: (port: number, pid: number) => Promise<WebActionResult>
     killMany: (items: Array<{ port: number; pid: number }>) => Promise<WebActionResult>
     start: (port: number) => Promise<WebActionResult>
     startMany: (ports: number[]) => Promise<WebActionResult>
     clearHistory: () => Promise<WebAppInfo[]>
+    removePort: (port: number) => Promise<WebAppInfo[]>
     logInfo: (port: number) => Promise<WebLogInfo>
     followLog: (port: number) => Promise<WebLogInfo>
     unfollowLog: (port: number) => Promise<void>
     restartForLog: (port: number) => Promise<WebActionResult>
     onLogLines: (callback: (event: WebLogLinesEvent) => void) => () => void
+    onAppsUpdated: (callback: (event: WebAppsChangedEvent) => void) => () => void
+  }
+  docker: {
+    list: () => Promise<DockerContainerInfo[]>
+    status: () => Promise<{ error: string | null }>
+    action: (
+      id: string,
+      action: 'start' | 'stop' | 'restart'
+    ) => Promise<DockerActionResult>
+    followLogs: (id: string) => Promise<void>
+    unfollowLogs: (id: string) => Promise<void>
+    onLogLines: (callback: (event: DockerLogLinesEvent) => void) => () => void
   }
   openExternal: (url: string) => Promise<void>
+  openTerminal: (path: string) => Promise<void>
+  saveTextFile: (fileName: string, content: string) => Promise<string | null>
 }

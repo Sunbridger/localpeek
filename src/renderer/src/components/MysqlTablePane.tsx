@@ -3,6 +3,7 @@ import {
   Alert,
   App,
   Button,
+  Dropdown,
   Empty,
   Input,
   Modal,
@@ -20,6 +21,7 @@ import {
 import {
   CloseOutlined,
   CopyOutlined,
+  DownloadOutlined,
   MinusSquareOutlined,
   PlusSquareOutlined,
   ReloadOutlined,
@@ -27,6 +29,7 @@ import {
   UndoOutlined
 } from '@ant-design/icons'
 import { LIMITS } from '../../../shared/limits'
+import { rowsToCsv, rowsToJson, rowsToTsv } from '../../../shared/tableExport'
 import type {
   InstanceMeta,
   MysqlColumnInfo,
@@ -46,6 +49,7 @@ interface MysqlTablePaneProps {
   instance: InstanceMeta
   database: string
   table: string
+  source?: 'mysql' | 'sqlite'
 }
 
 type CellDetail = { field: string; text: string; type?: string; rowLabel?: string }
@@ -154,14 +158,17 @@ function DataView({
   instance,
   database,
   table,
-  structureColumns
+  structureColumns,
+  source = 'mysql'
 }: {
   instance: InstanceMeta
   database: string
   table: string
   structureColumns: MysqlColumnInfo[]
+  source?: 'mysql' | 'sqlite'
 }) {
   const { message } = App.useApp()
+  const tableApi = source === 'sqlite' ? api.sqlite : api.mysql
   const stateKey = useMemo(
     () => tableStateId(instance.id, database, table),
     [instance.id, database, table]
@@ -221,7 +228,7 @@ function DataView({
     let cancelled = false
     setLoading(true)
     setError(null)
-    api.mysql
+    tableApi
       .query({
         instanceId: instance.id,
         database,
@@ -302,10 +309,12 @@ function DataView({
   const dataColumns = columnNames.map((name) => {
     const columnType = structureColumns.find((column) => column.name === name)?.type ?? ''
     const longType = /json|text/i.test(columnType)
+    const numeric = /int|decimal|float|double|numeric|year|bit/i.test(columnType)
     return {
       title: name,
       dataIndex: name,
       key: name,
+      align: numeric ? ('right' as const) : undefined,
       sorter: true,
       sortOrder:
         orderBy === name
@@ -325,9 +334,35 @@ function DataView({
   const total = result?.total ?? null
   const canNext = total !== null ? page * pageSize < total : rows.length >= pageSize
 
+  const exportRows = async (kind: 'csv' | 'json' | 'copy' | 'sql'): Promise<void> => {
+    if (!result) return
+    try {
+      if (kind === 'sql') {
+        await copyText(result.sql)
+        message.success('已复制 SQL')
+        return
+      }
+      if (kind === 'copy') {
+        await copyText(rowsToTsv(result.columns, rows))
+        message.success(`已复制本页 ${rows.length} 行`)
+        return
+      }
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+      const content =
+        kind === 'csv'
+          ? `﻿${rowsToCsv(result.columns, rows)}`
+          : rowsToJson(result.columns, rows)
+      const saved = await api.saveTextFile(`${table}-${stamp}.${kind}`, content)
+      if (saved) message.success(`已导出到 ${saved}`)
+    } catch (error) {
+      message.error(cleanError(error))
+    }
+  }
+
   return (
     <div className="pane-body" style={{ minHeight: 0 }}>
-      <div className="pane-toolbar">
+      <div className="pane-toolbar mysql-toolbar">
+        <div className="mysql-toolbar-row">
         <Input
           allowClear
           className="pane-search"
@@ -339,14 +374,15 @@ function DataView({
         />
         <Input
           allowClear
-          className="mono"
+          className="mono mysql-where-input"
           placeholder="WHERE 条件，如 status = 1 AND id > 100"
           value={whereInput}
           onChange={(event) => setWhereInput(event.target.value)}
           onPressEnter={apply}
-          style={{ width: 320 }}
         />
         <Button onClick={apply}>应用</Button>
+        </div>
+        <div className="mysql-toolbar-row">
         <Button icon={<ReloadOutlined />} onClick={() => setTick((value) => value + 1)}>
           刷新
         </Button>
@@ -365,6 +401,24 @@ function DataView({
         <Button type="text" size="small" onClick={() => setShowSql((value) => !value)}>
           SQL
         </Button>
+        <Dropdown
+          disabled={rows.length === 0}
+          menu={{
+            items: [
+              { key: 'csv', label: '导出本页 CSV' },
+              { key: 'json', label: '导出本页 JSON' },
+              { type: 'divider' },
+              { key: 'copy', label: '复制本页（TSV）' },
+              { key: 'sql', label: '复制 SQL' }
+            ],
+            onClick: ({ key }) => void exportRows(key as 'csv' | 'json' | 'copy' | 'sql')
+          }}
+        >
+          <Button size="small" icon={<DownloadOutlined />}>
+            导出
+          </Button>
+        </Dropdown>
+        </div>
       </div>
 
       {error ? (
@@ -654,7 +708,13 @@ function StructureView({
   )
 }
 
-export default function MysqlTablePane({ instance, database, table }: MysqlTablePaneProps) {
+export default function MysqlTablePane({
+  instance,
+  database,
+  table,
+  source = 'mysql'
+}: MysqlTablePaneProps) {
+  const tableApi = source === 'sqlite' ? api.sqlite : api.mysql
   const stateKey = useMemo(
     () => tableStateId(instance.id, database, table),
     [instance.id, database, table]
@@ -678,8 +738,8 @@ export default function MysqlTablePane({ instance, database, table }: MysqlTable
     setStructureLoading(true)
     setStructureError(null)
     Promise.all([
-      api.mysql.columns(instance.id, database, table),
-      api.mysql.indexes(instance.id, database, table)
+      tableApi.columns(instance.id, database, table),
+      tableApi.indexes(instance.id, database, table)
     ])
       .then(([columnList, indexList]) => {
         if (cancelled) return
@@ -700,17 +760,29 @@ export default function MysqlTablePane({ instance, database, table }: MysqlTable
   return (
     <div className="pane">
       <div className="pane-header">
-        <div className="pane-title">
-          <span>{table}</span>
-          <Tag color="blue">数据表</Tag>
+        <div>
+          <div className="pane-eyebrow">
+            数据库 / {source === 'sqlite' ? 'SQLite' : 'MySQL'}
+            {source === 'mysql' ? ` / ${database}` : ''}
+          </div>
+          <div className="pane-title">
+            <span>{table}</span>
+            <Tag color="blue">数据表</Tag>
+          </div>
         </div>
         <div className="pane-meta">
-          <span>{instance.label}</span>
-          <span className="muted">/</span>
-          <span>{database}</span>
-          <span className="mono">
-            {instance.host}:{instance.port}
-          </span>
+          {source === 'sqlite' ? (
+            <span className="mono sqlite-path">{instance.path}</span>
+          ) : (
+            <>
+              <span>{instance.label}</span>
+              <span className="muted">/</span>
+              <span>{database}</span>
+              <span className="mono">
+                {instance.host}:{instance.port}
+              </span>
+            </>
+          )}
           <Segmented
             size="small"
             value={view}
@@ -724,6 +796,7 @@ export default function MysqlTablePane({ instance, database, table }: MysqlTable
       </div>
       {view === 'data' ? (
         <DataView
+          source={source}
           instance={instance}
           database={database}
           table={table}

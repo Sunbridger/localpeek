@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { LocalPeekApi, ScanResult, WebLogLinesEvent } from '../shared/types'
+import type {
+  DockerLogLinesEvent,
+  LocalPeekApi,
+  ScanResult,
+  WebAppsChangedEvent,
+  WebLogLinesEvent
+} from '../shared/types'
 import type { UpdateProgress } from '../shared/update'
 
 const api: LocalPeekApi = {
@@ -29,6 +35,11 @@ const api: LocalPeekApi = {
     ipcRenderer.on('localpeek:openSettings', handler)
     return () => ipcRenderer.removeListener('localpeek:openSettings', handler)
   },
+  onOpenPalette: (callback) => {
+    const handler = (): void => callback()
+    ipcRenderer.on('localpeek:openPalette', handler)
+    return () => ipcRenderer.removeListener('localpeek:openPalette', handler)
+  },
   onScanResult: (callback) => {
     const handler = (_event: Electron.IpcRendererEvent, result: ScanResult): void =>
       callback(result)
@@ -48,7 +59,23 @@ const api: LocalPeekApi = {
       ipcRenderer.invoke('localpeek:mysql:columns', instanceId, database, table),
     indexes: (instanceId, database, table) =>
       ipcRenderer.invoke('localpeek:mysql:indexes', instanceId, database, table),
-    query: (input) => ipcRenderer.invoke('localpeek:mysql:query', input)
+    query: (input) => ipcRenderer.invoke('localpeek:mysql:query', input),
+    runSql: (input) => ipcRenderer.invoke('localpeek:mysql:runSql', input)
+  },
+  sqlite: {
+    pick: () => ipcRenderer.invoke('localpeek:sqlite:pick'),
+    pickDirectory: () => ipcRenderer.invoke('localpeek:sqlite:pickDirectory'),
+    discover: () => ipcRenderer.invoke('localpeek:sqlite:discover'),
+    add: (path) => ipcRenderer.invoke('localpeek:sqlite:add', path),
+    addMany: (paths) => ipcRenderer.invoke('localpeek:sqlite:addMany', paths),
+    remove: (instanceId) => ipcRenderer.invoke('localpeek:sqlite:remove', instanceId),
+    tables: (instanceId) => ipcRenderer.invoke('localpeek:sqlite:tables', instanceId),
+    columns: (instanceId, table) =>
+      ipcRenderer.invoke('localpeek:sqlite:columns', instanceId, table),
+    indexes: (instanceId, table) =>
+      ipcRenderer.invoke('localpeek:sqlite:indexes', instanceId, table),
+    query: (input) => ipcRenderer.invoke('localpeek:sqlite:query', input),
+    runSql: (input) => ipcRenderer.invoke('localpeek:sqlite:runSql', input)
   },
   redis: {
     selectDb: (instanceId, db) => ipcRenderer.invoke('localpeek:redis:selectDb', instanceId, db),
@@ -57,11 +84,13 @@ const api: LocalPeekApi = {
   },
   web: {
     scan: () => ipcRenderer.invoke('localpeek:web:scan'),
+    metrics: () => ipcRenderer.invoke('localpeek:web:metrics'),
     kill: (port, pid) => ipcRenderer.invoke('localpeek:web:kill', port, pid),
     killMany: (items) => ipcRenderer.invoke('localpeek:web:killMany', items),
     start: (port) => ipcRenderer.invoke('localpeek:web:start', port),
     startMany: (ports) => ipcRenderer.invoke('localpeek:web:startMany', ports),
     clearHistory: () => ipcRenderer.invoke('localpeek:web:clearHistory'),
+    removePort: (port) => ipcRenderer.invoke('localpeek:web:removePort', port),
     logInfo: (port) => ipcRenderer.invoke('localpeek:web:logInfo', port),
     followLog: (port) => ipcRenderer.invoke('localpeek:web:logFollow', port),
     unfollowLog: (port) => ipcRenderer.invoke('localpeek:web:logUnfollow', port),
@@ -71,9 +100,35 @@ const api: LocalPeekApi = {
         callback(payload)
       ipcRenderer.on('localpeek:web:logLines', handler)
       return () => ipcRenderer.removeListener('localpeek:web:logLines', handler)
+    },
+    onAppsUpdated: (callback) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: WebAppsChangedEvent
+      ): void => callback(payload)
+      ipcRenderer.on('localpeek:web:apps', handler)
+      return () => ipcRenderer.removeListener('localpeek:web:apps', handler)
     }
   },
-  openExternal: (url) => ipcRenderer.invoke('localpeek:openExternal', url)
+  docker: {
+    list: () => ipcRenderer.invoke('localpeek:docker:list'),
+    status: () => ipcRenderer.invoke('localpeek:docker:status'),
+    action: (id, action) => ipcRenderer.invoke('localpeek:docker:action', id, action),
+    followLogs: (id) => ipcRenderer.invoke('localpeek:docker:logFollow', id),
+    unfollowLogs: (id) => ipcRenderer.invoke('localpeek:docker:logUnfollow', id),
+    onLogLines: (callback) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: DockerLogLinesEvent
+      ): void => callback(payload)
+      ipcRenderer.on('localpeek:docker:logLines', handler)
+      return () => ipcRenderer.removeListener('localpeek:docker:logLines', handler)
+    }
+  },
+  openExternal: (url) => ipcRenderer.invoke('localpeek:openExternal', url),
+  openTerminal: (path) => ipcRenderer.invoke('localpeek:openTerminal', path),
+  saveTextFile: (fileName, content) =>
+    ipcRenderer.invoke('localpeek:saveTextFile', fileName, content)
 }
 
 contextBridge.exposeInMainWorld('localpeek', api)

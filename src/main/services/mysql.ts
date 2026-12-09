@@ -4,9 +4,10 @@ import type {
   MysqlIndexInfo,
   MysqlQueryInput,
   MysqlQueryResult,
+  MysqlRunSqlResult,
   MysqlTableInfo
 } from '../../shared/types'
-import { buildWhereClause, escapeId, formatSql } from '../sql'
+import { buildReadOnlyQuery, buildWhereClause, escapeId, formatSql } from '../sql'
 
 export interface MysqlConnOptions {
   host: string
@@ -217,6 +218,37 @@ export async function queryTable(
     rows: serializeRows(rows),
     total,
     sql: formatSql(dataSql, [...params, pageSize, offset])
+  }
+}
+
+export async function runReadOnlyQuery(
+  pool: Pool,
+  database: string,
+  rawSql: string
+): Promise<MysqlRunSqlResult> {
+  const sql = buildReadOnlyQuery(rawSql)
+  const started = Date.now()
+  const connection = await pool.getConnection()
+  try {
+    await connection.query(`USE ${escapeId(database)}`)
+    const [rows, fields] = await connection.query<RowDataPacket[]>({
+      sql,
+      timeout: 20_000
+    })
+    return {
+      columns:
+        fields && fields.length > 0
+          ? fields.map((field) => field.name)
+          : rows[0]
+            ? Object.keys(rows[0])
+            : [],
+      rows: serializeRows(rows),
+      sql,
+      truncated: rows.length >= 1000,
+      elapsedMs: Date.now() - started
+    }
+  } finally {
+    connection.release()
   }
 }
 

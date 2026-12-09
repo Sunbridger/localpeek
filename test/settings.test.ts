@@ -48,7 +48,16 @@ describe('sanitizeSettings', () => {
       webPortRanges: [[3000, 3010]],
       redisDbs: 4,
       webHistoryLimit: 120,
-      projectOverrides: {}
+      projectOverrides: {},
+      sqliteDiscovery: {
+        enabled: false,
+        roots: [],
+        maxDepth: 3,
+        maxFileSizeMb: 1024,
+        ignoreDirs: [],
+        runOnStartup: false,
+        runOnRescan: false
+      }
     })
   })
 

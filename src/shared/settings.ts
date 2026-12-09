@@ -14,6 +14,16 @@ export interface AppSettings {
   webHistoryLimit: number
   /** 按自动识别出的项目键覆盖显示名；相同名称即视为合并 */
   projectOverrides: Record<string, string>
+  /** SQLite 文件发现范围 */
+  sqliteDiscovery: {
+    enabled: boolean
+    roots: string[]
+    maxDepth: number
+    maxFileSizeMb: number
+    ignoreDirs: string[]
+    runOnStartup: boolean
+    runOnRescan: boolean
+  }
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -42,7 +52,16 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ],
   redisDbs: 16,
   webHistoryLimit: 50,
-  projectOverrides: {}
+  projectOverrides: {},
+  sqliteDiscovery: {
+    enabled: false,
+    roots: [],
+    maxDepth: 3,
+    maxFileSizeMb: 1024,
+    ignoreDirs: [],
+    runOnStartup: false,
+    runOnRescan: false
+  }
 }
 
 function isPort(value: unknown): value is number {
@@ -90,6 +109,37 @@ function sanitizeBoundedInt(value: unknown, min: number, max: number, fallback: 
     : fallback
 }
 
+function sanitizeStringList(value: unknown, limit: number, maxLength = 500): string[] {
+  if (!Array.isArray(value)) return []
+  const result: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed || trimmed.length > maxLength || result.includes(trimmed)) continue
+    result.push(trimmed)
+    if (result.length >= limit) break
+  }
+  return result
+}
+
+function sanitizeSqliteDiscovery(value: unknown) {
+  const raw = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+  return {
+    enabled: raw.enabled === true,
+    roots: sanitizeStringList(raw.roots, 20),
+    maxDepth: sanitizeBoundedInt(raw.maxDepth, 1, 8, DEFAULT_SETTINGS.sqliteDiscovery.maxDepth),
+    maxFileSizeMb: sanitizeBoundedInt(
+      raw.maxFileSizeMb,
+      16,
+      8192,
+      DEFAULT_SETTINGS.sqliteDiscovery.maxFileSizeMb
+    ),
+    ignoreDirs: sanitizeStringList(raw.ignoreDirs, 50, 100),
+    runOnStartup: raw.runOnStartup === true,
+    runOnRescan: raw.runOnRescan === true
+  }
+}
+
 function sanitizeOverrides(value: unknown): Record<string, string> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
   const overrides: Record<string, string> = {}
@@ -129,6 +179,7 @@ export function sanitizeSettings(raw: unknown): AppSettings {
       500,
       DEFAULT_SETTINGS.webHistoryLimit
     ),
-    projectOverrides: sanitizeOverrides(value.projectOverrides)
+    projectOverrides: sanitizeOverrides(value.projectOverrides),
+    sqliteDiscovery: sanitizeSqliteDiscovery(value.sqliteDiscovery)
   }
 }

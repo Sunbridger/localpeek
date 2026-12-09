@@ -6,11 +6,13 @@
 > 官网：https://sunbridger.github.io/localpeek/ ·
 > [下载 macOS 版](https://github.com/Sunbridger/localpeek/releases/latest)
 
-LocalPeek 是一个面向本机开发的 macOS 桌面工具：发现并只读浏览本地 Redis / MySQL，
-识别正在运行的 Web 开发服务，查看进程与实时日志。Electron + React + TypeScript + Ant Design。
+LocalPeek 是一个面向本机开发的 macOS 桌面工具：发现并只读浏览本地 MySQL / Redis / SQLite，
+识别正在运行的 Web 开发服务与 Docker 容器，查看进程、实时日志并执行常用启停操作。
+Electron + React + TypeScript + Ant Design。
 
-> LocalPeek is a macOS desktop companion for local development. It discovers local Redis / MySQL
-> instances and dev servers, then lets you browse data, inspect processes and tail logs in one place.
+> LocalPeek is a macOS desktop companion for local development. It discovers local MySQL, Redis,
+> SQLite and Docker, browses data read-only, inspects dev servers, tails logs and manages containers
+> in one place.
 
 ## 安装
 
@@ -33,6 +35,11 @@ LocalPeek 是一个面向本机开发的 macOS 桌面工具：发现并只读浏
   用 `lsof` 区分本机进程 / SSH 端口转发 / Docker
 - 手动添加任意 host 的 MySQL / Redis 连接，可测试连接
 - Web 应用：HTTP 探测本机开发服务，展示项目、端口、角色、页面标题、进程与 PID
+- 后台每 4 秒轻量检测 Web 端口变化；服务停止时发送系统通知，点击通知可跳回对应端口
+- 项目头展示 git 分支（`*` 表示有未提交改动）、框架徽标，支持在终端打开项目目录与复制访问地址
+- 离线端口可单条删除历史记录；在线端口需先关闭服务
+- 在线端口显示 CPU / 内存占用与运行时长；启动失败时指出占用端口的进程
+- `⌘K` 命令面板搜索项目、端口、数据库或操作；`⌘⇧L` 在任意应用前唤起窗口与命令面板
 
 ![本机概览](docs/assets/home.png)
 
@@ -41,12 +48,22 @@ LocalPeek 是一个面向本机开发的 macOS 桌面工具：发现并只读浏
 - 端口 → 库 → 表树；分页、总行数、WHERE、关键词搜索、列排序、字段与索引
 - 按表记忆排序、分页、筛选与「数据 / 结构」页签，切表或重启后恢复
 - 长字段点击在底部面板查看完整内容，支持字符串 / JSON 视图、逐层折叠与复制
+- 当前页可导出 CSV / JSON、复制为 TSV，或复制生成的 SQL
+- 数据库页提供只读 SQL 查询：仅允许单条 SELECT / WITH，最多返回 1000 行，本地保留最近 15 条历史
 
 ![MySQL 数据浏览与 JSON 详情](docs/assets/mysql.png)
+
+### SQLite
+
+- 「新建 → 打开 SQLite 文件」选择本地 `.db / .sqlite / .sqlite3`，只读浏览表与视图
+- 支持分页、WHERE、关键词搜索、列排序、结构与索引、只读 SQL 查询、CSV / JSON 导出
+- 查询在独立 Worker 线程执行，超时自动终止；不会写入或复制数据库文件
+- 设置 → 扫描范围可配置 SQLite 搜索目录、深度、大小与忽略目录；扫描结果先预览、勾选后再添加
 
 ### Redis
 
 - db 切换（数量可配置）、SCAN 过滤与翻页、Key / Value / 类型 / TTL / 内存列表
+- 按类型筛选，按内存 / TTL / Key 排序已加载的 key
 - Value 列展示 string 预览（长值 / JSON 点击查看详情），集合显示数量摘要
 - hash / list / set / zset / stream 以表格展开，支持字符串 / JSON 视图
 
@@ -64,9 +81,16 @@ LocalPeek 是一个面向本机开发的 macOS 桌面工具：发现并只读浏
 
 ![重命名或合并项目](docs/assets/project-edit.png)
 
+### Docker
+
+- 侧栏按 Compose 项目聚合容器，显示运行状态、镜像与端口映射
+- 容器支持启动 / 停止 / 重启（停止与重启需确认）、跟随最近日志、复制等价 `docker` 命令
+- 仅管理本机已有容器，不涉及镜像构建、Compose 编辑或 prune
+
 ### 实时日志
 
 - 点击「进程」在底部打开日志区，最多并排 4 个面板，可拖动分隔条与最小宽度
+- 关键词过滤与高亮、暂停/继续跟随、ANSI 颜色、复制当前显示内容、导出 .log
 - 长行随面板宽度换行；终端启动的进程可一键重启并捕获输出
 
 ![Web 应用与实时日志](docs/assets/web-logs.png)
@@ -88,14 +112,15 @@ LocalPeek 常驻 macOS 顶部菜单栏：
 
 ### 界面与只读
 
-- 设置采用左侧分类、右侧内容：外观、版本与更新、Web 历史、本地数据分开管理
+- 设置采用左侧分类、右侧内容：外观、扫描范围、版本与更新、Web 历史、本地数据分开管理；
+  扫描主机、端口区间、Redis 库数与历史条数可直接在界面修改并立即重扫
 - 可拖动布局、跟随系统 / 浅色 / 深色主题、重新扫描不打断当前页面
-- 只读：MySQL 只生成单条 SELECT；例外是用户确认后的「关闭端口 / 启动服务」
+- 只读：MySQL / SQLite 只生成单条 SELECT；例外是用户确认后的「关闭端口 / 启动服务」
 
 ## 配置
 
-扫描范围、Redis db 数量、历史条数等可在配置文件的 `settings` 字段中调整，重启后生效。
-macOS 下默认位置：
+扫描范围、Redis db 数量、历史条数等推荐在「设置 → 扫描范围」中修改，保存后立即生效；
+也可以直接编辑配置文件的 `settings` 字段（下次启动生效）。macOS 下默认位置：
 
 ```
 ~/Library/Application Support/LocalPeek/localpeek-config.json
@@ -112,7 +137,16 @@ macOS 下默认位置：
     "dbPortRanges": [[3300, 3400], [6300, 6400]],
     "webPortRanges": [[1234, 1240], [3000, 3100], [4000, 4100], [4173, 4180], [4200, 4300], [4321, 4330], [5000, 5100], [5170, 5200], [5500, 5510], [6000, 6100], [7000, 7100], [8000, 8100], [8880, 8900], [9000, 9100], [9200, 9300]],
     "redisDbs": 16,
-    "webHistoryLimit": 50
+    "webHistoryLimit": 50,
+    "sqliteDiscovery": {
+      "enabled": false,
+      "roots": [],
+      "maxDepth": 3,
+      "maxFileSizeMb": 1024,
+      "ignoreDirs": [],
+      "runOnStartup": false,
+      "runOnRescan": false
+    }
   }
 }
 ```
@@ -126,11 +160,14 @@ macOS 下默认位置：
 
 ## 安全说明
 
-- 数据库凭据以 **0600 权限的明文**保存在上述配置文件，未接入系统钥匙串。请勿在多用户机器上使用。
+- 数据库凭据优先使用系统钥匙串（Electron `safeStorage`）加密后写入权限 0600 的配置文件；
+  系统加密不可用时才退回明文。旧配置会在下次保存时自动加密。
 - 更新包只从本仓库的 GitHub Releases 下载并校验下载地址前缀；应用未签名、未公证，
   自动替换安装依赖本机写权限，不经过 Apple 的更新签名校验。
 - 「关闭端口 / 启动服务 / 重启并捕获输出」会在确认后执行本机 shell 命令并发送信号；
   仅对可信的本机进程使用。
+- Docker 启停操作通过本机 `docker` CLI 执行，停止与重启需要二次确认；日志跟随会在关闭面板时退出。
+- SQLite 文件以只读模式打开，不写入、不复制；只读 SQL 仅允许单条 SELECT / WITH，且禁止 PRAGMA / ATTACH。
 - 日志读取只针对当前用户进程 fd 指向的普通文件。
 - 详见 [SECURITY.md](SECURITY.md)。
 
@@ -175,7 +212,8 @@ ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ node node_modules/electr
 - 终端里直接启动的进程输出只存在 pty 中，LocalPeek 无法事后读取；可由应用重启以捕获输出。
 - 日志只推送以换行结尾的完整行；单行超过 4000 字符会截断，最多保留最后 200 行。
 - 单次运行期间端口日志文件不轮转，每次启动截断；长时间高频输出会让文件持续增长。
-- Redis 单集合最多 1000 条、string 最多 256 KB；MySQL 总行数来自 `COUNT(*)`，超大表可能较慢。
+- Redis 单集合最多 1000 条、string 最多 256 KB；MySQL / SQLite 总行数来自 `COUNT(*)`，超大表可能较慢。
+- SQLite 查询在 Worker 中同步执行，超过 25 秒会终止并重建 Worker；自动发现只遍历设置中配置的目录。
 - 应用未签名、未公证；dmg 体积主要来自 Electron 运行时。
 
 ## 贡献

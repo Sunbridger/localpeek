@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Alert, App, Button, Popconfirm, Spin, Tag, Tooltip } from 'antd'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Alert, App, Button, Input, Popconfirm, Spin, Tag, Tooltip } from 'antd'
 import {
   ArrowDownOutlined,
+  CaretRightOutlined,
   CloseOutlined,
   CopyOutlined,
+  DownloadOutlined,
+  PauseOutlined,
   ReloadOutlined
 } from '@ant-design/icons'
 import { APP_NAME } from '../../../shared/appInfo'
+import { parseAnsiLine, stripAnsiCodes } from '../../../shared/ansi'
 import { LIMITS } from '../../../shared/limits'
 import type { WebAppInfo, WebLogInfo, WebLogSource } from '../../../shared/types'
 import { api } from '../api'
@@ -18,6 +22,39 @@ const SOURCE_META: Record<WebLogSource, { label: string; color: string }> = {
   launch: { label: `${APP_NAME} 启动`, color: 'green' },
   file: { label: '外部日志文件', color: 'blue' },
   unavailable: { label: '不可读', color: 'default' }
+}
+
+function highlightText(text: string, query: string): ReactNode {
+  if (!query) return text
+  const lower = text.toLowerCase()
+  const needle = query.toLowerCase()
+  const parts: ReactNode[] = []
+  let start = 0
+  let index = lower.indexOf(needle)
+  while (index >= 0) {
+    if (index > start) parts.push(text.slice(start, index))
+    parts.push(<mark key={`${index}-${parts.length}`}>{text.slice(index, index + needle.length)}</mark>)
+    start = index + needle.length
+    index = lower.indexOf(needle, start)
+  }
+  if (start < text.length) parts.push(text.slice(start))
+  return parts.length > 0 ? parts : text
+}
+
+function renderAnsiLine(line: string, query: string): ReactNode {
+  const spans = parseAnsiLine(line)
+  return spans.map((span, index) => (
+    <span
+      key={index}
+      style={{
+        color: span.style?.color,
+        fontWeight: span.style?.bold ? 600 : undefined,
+        opacity: span.style?.dim ? 0.7 : undefined
+      }}
+    >
+      {highlightText(span.text, query)}
+    </span>
+  ))
 }
 
 interface WebLogPanelProps {
@@ -40,6 +77,9 @@ export default function WebLogPanel({
   const [error, setError] = useState<string | null>(null)
   const [restarting, setRestarting] = useState(false)
   const [atBottom, setAtBottom] = useState(true)
+  const [frozen, setFrozen] = useState<string[] | null>(null)
+  const [search, setSearch] = useState('')
+  const [exporting, setExporting] = useState(false)
   const viewRef = useRef<HTMLPreElement | null>(null)
   const resizeObserverRef = useRef<ResizeObserver | null>(null)
   const followRef = useRef(true)
@@ -69,6 +109,8 @@ export default function WebLogPanel({
     setLoading(true)
     setInfo(null)
     setLines([])
+    setFrozen(null)
+    setSearch('')
     setError(null)
     followRef.current = true
     setAtBottom(true)
@@ -105,9 +147,9 @@ export default function WebLogPanel({
 
   useEffect(() => {
     const view = viewRef.current
-    if (!view || !followRef.current) return
+    if (!view || !followRef.current || frozen) return
     view.scrollTop = view.scrollHeight
-  }, [lines])
+  }, [lines, frozen])
 
   const handleScroll = (): void => {
     const view = viewRef.current
@@ -125,12 +167,44 @@ export default function WebLogPanel({
     setAtBottom(true)
   }
 
+  const displayLines = frozen ?? lines
+  const visibleLines = useMemo(() => {
+    const query = search.trim().toLowerCase()
+    if (!query) return displayLines
+    return displayLines.filter((line) => stripAnsiCodes(line).toLowerCase().includes(query))
+  }, [displayLines, search])
+
   const copyAll = async (): Promise<void> => {
     try {
-      await copyText(lines.join('\n'))
-      message.success('已复制日志')
+      await copyText(visibleLines.map(stripAnsiCodes).join('\n'))
+      message.success(`已复制 ${visibleLines.length} 行日志`)
     } catch {
       message.error('复制失败')
+    }
+  }
+
+  const togglePause = (): void => {
+    if (frozen) {
+      setFrozen(null)
+      scrollToLatest()
+    } else {
+      setFrozen(lines)
+    }
+  }
+
+  const exportLog = async (): Promise<void> => {
+    setExporting(true)
+    try {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+      const saved = await api.saveTextFile(
+        `localpeek-${port}-${stamp}.log`,
+        `${visibleLines.map(stripAnsiCodes).join('\n')}\n`
+      )
+      if (saved) message.success(`已导出到 ${saved}`)
+    } catch (error) {
+      message.error(cleanError(error))
+    } finally {
+      setExporting(false)
     }
   }
 
@@ -180,21 +254,53 @@ export default function WebLogPanel({
           </Tooltip>
         ) : null}
         <div style={{ flex: 1 }} />
+        {!unavailable ? (
+          <Input
+            allowClear
+            size="small"
+            className="web-log-search"
+            placeholder="过滤日志"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        ) : null}
         {!atBottom && !unavailable ? (
           <Button size="small" type="text" icon={<ArrowDownOutlined />} onClick={scrollToLatest}>
             回到最新
           </Button>
         ) : null}
         <span className="muted web-log-count">
-          {lines.length} / {MAX_LOG_LINES} 行
+          {frozen ? '已暂停 · ' : ''}
+          {search
+            ? `${visibleLines.length} / ${displayLines.length} 行`
+            : `${displayLines.length} / ${MAX_LOG_LINES} 行`}
         </span>
-        <Tooltip title="复制全部日志">
+        <Tooltip title={frozen ? '继续跟随' : '暂停滚动'}>
           <Button
             size="small"
             type="text"
-            disabled={lines.length === 0}
+            disabled={unavailable || lines.length === 0}
+            icon={frozen ? <CaretRightOutlined /> : <PauseOutlined />}
+            onClick={togglePause}
+          />
+        </Tooltip>
+        <Tooltip title="复制当前显示的日志">
+          <Button
+            size="small"
+            type="text"
+            disabled={visibleLines.length === 0}
             icon={<CopyOutlined />}
             onClick={copyAll}
+          />
+        </Tooltip>
+        <Tooltip title="导出为 .log 文件">
+          <Button
+            size="small"
+            type="text"
+            loading={exporting}
+            disabled={visibleLines.length === 0}
+            icon={<DownloadOutlined />}
+            onClick={() => void exportLog()}
           />
         </Tooltip>
         <Button
@@ -249,11 +355,17 @@ export default function WebLogPanel({
               }
             />
           </div>
-        ) : lines.length === 0 ? (
-          <div className="web-log-center muted">等待输出…</div>
+        ) : visibleLines.length === 0 ? (
+          <div className="web-log-center muted">
+            {search.trim() ? '没有匹配的日志' : '等待输出…'}
+          </div>
         ) : (
           <pre ref={attachView} className="web-log-view mono" onScroll={handleScroll}>
-            {lines.join('\n')}
+            {visibleLines.map((line, index) => (
+              <div className="web-log-line" key={index}>
+                {renderAnsiLine(line, search.trim())}
+              </div>
+            ))}
           </pre>
         )}
       </div>

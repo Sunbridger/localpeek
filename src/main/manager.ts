@@ -1,20 +1,24 @@
 import { app } from 'electron'
 import { appVersion } from './appVersion'
 import { execFile, spawn } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, statSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, realpathSync, statSync, writeSync } from 'node:fs'
 import os from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type Redis from 'ioredis'
 import type { Pool } from 'mysql2/promise'
 import type {
   CredentialInput,
   DbKind,
+  DockerActionResult,
+  DockerContainerInfo,
   InstanceMeta,
   ManualConnectionInput,
   MysqlColumnInfo,
   MysqlIndexInfo,
   MysqlQueryInput,
   MysqlQueryResult,
+  MysqlRunSqlInput,
+  MysqlRunSqlResult,
   MysqlTableInfo,
   RedisKeyDetail,
   RedisKeyDetailInput,
@@ -24,6 +28,7 @@ import type {
   TestConnectionResult,
   WebActionResult,
   WebAppInfo,
+  WebAppsChangedEvent,
   WebLogInfo,
   WebLogSource
 } from '../shared/types'
@@ -40,11 +45,30 @@ import { APP_NAME } from '../shared/appInfo'
 import { type AppSettings, sanitizeSettings } from '../shared/settings'
 import { isReusableCommand } from '../shared/webCommand'
 import type { DockerContainer } from './discovery/docker'
-import { isDockerCommand, isSshCommand } from './discovery/listeners'
+import {
+  isDockerCommand,
+  isSshCommand,
+  listListeningProcesses
+} from './discovery/listeners'
 import { mapLimit } from './discovery/probe'
 import { discover } from './discovery/scanner'
-import { probeHttp, scanWebApps as detectWebApps } from './discovery/webapps'
+import { scanSqliteFiles } from './discovery/sqlite'
+import {
+  fetchMetrics,
+  isDevPort,
+  probeHttp,
+  scanWebApps as detectWebApps
+} from './discovery/webapps'
 import { mergeWebHistory } from './services/webHistory'
+import {
+  sqliteClose,
+  sqliteColumns as readSqliteColumns,
+  sqliteIndexes as readSqliteIndexes,
+  sqliteOpen,
+  sqliteQuery as runSqliteQuery,
+  sqliteRunSql as runSqliteSql,
+  sqliteTables as readSqliteTables
+} from './services/sqlite'
 import {
   clearColumnsCache,
   errorMessage,
@@ -53,9 +77,16 @@ import {
   listIndexes,
   listTables,
   openMysql,
-  queryTable
+  queryTable,
+  runReadOnlyQuery
 } from './services/mysql'
 import { keyDetail, openRedis, scanKeys } from './services/redis'
+import {
+  dockerContainerAction,
+  followDockerLogs as startDockerLogFollow,
+  listDockerContainers,
+  unfollowDockerLogs
+} from './services/docker'
 import { LogTail, MAX_LINES, parseLsofFds, readTail, sharedLogPorts } from './services/webLog'
 
 export function instanceIdFor(kind: DbKind, host: string, port: number): string {
@@ -115,6 +146,8 @@ export class DbManager {
   private probedPorts = 0
   private detectedPorts = 0
   private scanPromise: Promise<ScanResult> | null = null
+  private webWatchLast: string | null = null
+  private dockerError: string | null = null
 
   async scan(): Promise<ScanResult> {
     if (!this.scanPromise) {
@@ -137,6 +170,8 @@ export class DbManager {
     const config = loadConfig()
     config.settings = sanitizeSettings({ ...config.settings, ...patch })
     saveConfig()
+    // 端口范围可能已变化，下一轮监听重新比对
+    this.webWatchLast = null
     return config.settings
   }
 
@@ -235,6 +270,34 @@ export class DbManager {
       }
     }
 
+    for (const rawPath of config.sqliteFiles ?? []) {
+      let path: string
+      let stat
+      try {
+        path = realpathSync(rawPath)
+        stat = statSync(path)
+        if (!stat.isFile()) continue
+      } catch {
+        continue
+      }
+      const id = `sqlite://${path}`
+      knownIds.add(id)
+      const previous = this.instances.get(id)
+      this.instances.set(id, {
+        id,
+        kind: 'sqlite',
+        host: 'file',
+        port: 0,
+        path,
+        size: stat.size,
+        mtime: stat.mtimeMs,
+        source: 'manual',
+        label: previous?.label ?? basename(path),
+        status: previous?.status === 'ready' ? 'ready' : 'checking',
+        manual: true
+      })
+    }
+
     for (const [id, instance] of [...this.instances.entries()]) {
       if (!knownIds.has(id) && !instance.manual) {
         this.closeConnections(id)
@@ -266,12 +329,128 @@ export class DbManager {
     try {
       if (instance.kind === 'mysql') {
         await this.connectMysql(id, stored)
+      } else if (instance.kind === 'sqlite') {
+        await this.connectSqlite(id)
       } else {
         await this.connectRedis(id, stored)
       }
     } catch (error) {
       this.update(id, { status: 'error', error: errorMessage(error) })
     }
+  }
+
+  private async connectSqlite(id: string): Promise<void> {
+    const instance = this.instances.get(id)
+    if (!instance?.path) return
+    if (!existsSync(instance.path)) {
+      this.update(id, { status: 'error', error: 'SQLite 文件不存在或已被移走' })
+      return
+    }
+    try {
+      const stat = statSync(instance.path)
+      await sqliteOpen(instance.path)
+      this.update(id, {
+        status: 'ready',
+        error: undefined,
+        size: stat.size,
+        mtime: stat.mtimeMs
+      })
+    } catch (error) {
+      this.update(id, { status: 'error', error: errorMessage(error) })
+    }
+  }
+
+  async discoverSqlite(): Promise<import('../shared/types').SqliteScanResult> {
+    const settings = this.currentSettings().sqliteDiscovery
+    return scanSqliteFiles(settings)
+  }
+
+  async addSqliteFiles(paths: string[]): Promise<InstanceMeta[]> {
+    const unique = [...new Set(paths.filter((item) => typeof item === 'string' && item.trim()))]
+    const added: InstanceMeta[] = []
+    for (const path of unique) {
+      try {
+        added.push(await this.addSqliteFile(path))
+      } catch {
+        // 单个文件失败不影响其余文件
+      }
+    }
+    return added
+  }
+
+  async addSqliteFile(rawPath: string): Promise<InstanceMeta> {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) throw new Error('文件路径不合法')
+    let path: string
+    let stat
+    try {
+      path = realpathSync(rawPath)
+      stat = statSync(path)
+      if (!stat.isFile()) throw new Error('不是文件')
+    } catch {
+      throw new Error('无法读取该 SQLite 文件')
+    }
+    const id = `sqlite://${path}`
+    const config = loadConfig()
+    if (!config.sqliteFiles.includes(path)) {
+      config.sqliteFiles.push(path)
+      saveConfig()
+    }
+    const previous = this.instances.get(id)
+    this.instances.set(id, {
+      id,
+      kind: 'sqlite',
+      host: 'file',
+      port: 0,
+      path,
+      size: stat.size,
+      mtime: stat.mtimeMs,
+      source: 'manual',
+      label: previous?.label ?? basename(path),
+      status: 'checking',
+      manual: true
+    })
+    await this.connectSqlite(id)
+    return this.instances.get(id)!
+  }
+
+  async removeSqliteFile(instanceId: string): Promise<void> {
+    const instance = this.instances.get(instanceId)
+    if (!instance || instance.kind !== 'sqlite') throw new Error('SQLite 实例不存在')
+    const config = loadConfig()
+    config.sqliteFiles = config.sqliteFiles.filter((item) => item !== instance.path)
+    saveConfig()
+    if (instance.path) await sqliteClose(instance.path)
+    this.instances.delete(instanceId)
+  }
+
+  private sqlitePath(instanceId: string): string {
+    const instance = this.instances.get(instanceId)
+    if (!instance || instance.kind !== 'sqlite' || !instance.path) {
+      throw new Error('SQLite 实例已失效，请重新添加文件')
+    }
+    return instance.path
+  }
+
+  async sqliteTables(instanceId: string): Promise<MysqlTableInfo[]> {
+    return readSqliteTables(this.sqlitePath(instanceId))
+  }
+
+  async sqliteColumns(instanceId: string, table: string): Promise<MysqlColumnInfo[]> {
+    return readSqliteColumns(this.sqlitePath(instanceId), table)
+  }
+
+  async sqliteIndexes(instanceId: string, table: string): Promise<MysqlIndexInfo[]> {
+    return readSqliteIndexes(this.sqlitePath(instanceId), table)
+  }
+
+  async sqliteQuery(input: MysqlQueryInput): Promise<MysqlQueryResult> {
+    return runSqliteQuery(this.sqlitePath(input.instanceId), input)
+  }
+
+  async sqliteRunSql(input: MysqlRunSqlInput): Promise<MysqlRunSqlResult> {
+    if (!input || typeof input.sql !== 'string') throw new Error('参数不合法')
+    const path = this.sqlitePath(input.instanceId)
+    return runSqliteSql(path, input)
   }
 
   private async connectMysql(id: string, stored?: StoredCredential): Promise<void> {
@@ -600,6 +779,105 @@ export class DbManager {
     return this.refreshWebApps()
   }
 
+  /** 只刷新在线进程的 CPU / 内存指标，不重新探测端口。 */
+  async scanWebMetrics(): Promise<WebAppInfo[]> {
+    const pids = [
+      ...new Set(
+        this.webApps
+          .filter((app) => app.online)
+          .flatMap((app) =>
+            app.processes && app.processes.length > 0
+              ? app.processes.map((item) => item.pid)
+              : app.pid
+                ? [app.pid]
+                : []
+          )
+      )
+    ]
+    if (pids.length === 0) return this.webApps
+    const metrics = await fetchMetrics(pids)
+    if (metrics.size === 0) return this.webApps
+    this.webApps = this.webApps.map((app) => {
+      if (!app.online) return app
+      const processes = (app.processes ?? []).map((item) => {
+        const sample = metrics.get(item.pid)
+        return sample
+          ? { ...item, cpu: sample.cpu, mem: sample.mem, uptime: sample.uptime }
+          : item
+      })
+      const sample = processes.find((item) => item.cpu !== undefined)
+      return {
+        ...app,
+        processes,
+        cpu: sample?.cpu ?? app.cpu,
+        mem: sample?.mem ?? app.mem,
+        uptime: sample?.uptime ?? app.uptime
+      }
+    })
+    return this.webApps
+  }
+
+  /** 轻量比较当前监听端口集合，只在端口变化时重扫并触发回调。 */
+  private async webPortSignature(): Promise<string | null> {
+    const listeners = await listListeningProcesses()
+    if (!listeners) return null
+    const settings = this.currentSettings()
+    const excluded = new Set(this.localPorts())
+    return [...listeners.keys()]
+      .filter(
+        (port) =>
+          port >= 1024 && !excluded.has(port) && isDevPort(port, settings.webPortRanges)
+      )
+      .sort((a, b) => a - b)
+      .join(',')
+  }
+
+  private async checkWebChange(): Promise<WebAppsChangedEvent | null> {
+    if (this.scanPromise) return null
+    const signature = await this.webPortSignature()
+    if (signature === null || signature === this.webWatchLast) return null
+    this.webWatchLast = signature
+    const previous = this.webApps
+    const apps = await this.refreshWebApps()
+    const previousOnline = previous.filter((app) => app.online)
+    const online = apps.filter((app) => app.online)
+    const nextPorts = new Set(online.map((app) => app.port))
+    const previousPorts = new Set(previousOnline.map((app) => app.port))
+    return {
+      apps,
+      offline: previousOnline.filter((app) => !nextPorts.has(app.port)),
+      online: online.filter((app) => !previousPorts.has(app.port))
+    }
+  }
+
+  /** 每 4 秒检查一次端口集合；返回停止函数。 */
+  startWebWatch(listener: (event: WebAppsChangedEvent) => void): () => void {
+    let stopped = false
+    let running = false
+    const tick = async (): Promise<void> => {
+      if (stopped || running || this.scanPromise) return
+      running = true
+      try {
+        const event = await this.checkWebChange()
+        if (!stopped && event) listener(event)
+      } catch (error) {
+        console.error('[LocalPeek] Web 端口监听失败', error)
+      } finally {
+        running = false
+      }
+    }
+    void (async () => {
+      const signature = await this.webPortSignature()
+      if (!stopped && signature !== null) this.webWatchLast = signature
+    })()
+    const timer = setInterval(() => void tick(), 4000)
+    timer.unref()
+    return () => {
+      stopped = true
+      clearInterval(timer)
+    }
+  }
+
   private logsDir(): string {
     return join(app.getPath('userData'), 'logs')
   }
@@ -722,6 +1000,18 @@ export class DbManager {
     }
   }
 
+  async removeWebPort(port: number): Promise<WebAppInfo[]> {
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new Error('端口不合法')
+    if (this.webApps.some((app) => app.online && app.port === port)) {
+      throw new Error('该端口当前在线，请先关闭服务')
+    }
+    const config = loadConfig()
+    config.webHistory = (config.webHistory ?? []).filter((entry) => entry.port !== port)
+    saveConfig()
+    this.webApps = this.webApps.filter((app) => !(app.port === port && !app.online))
+    return this.webApps
+  }
+
   async clearWebHistory(): Promise<WebAppInfo[]> {
     const config = loadConfig()
     config.webHistory = []
@@ -790,11 +1080,20 @@ export class DbManager {
     const online = spawned.filter((entry) =>
       webApps.some((app) => app.online && app.port === entry.port)
     )
+    const onlinePorts = new Set(online.map((entry) => entry.port))
+    const conflicts = spawned
+      .filter((entry) => !onlinePorts.has(entry.port))
+      .map((entry) => {
+        const owner = webApps.find((app) => app.online && app.port === entry.port)
+        if (!owner) return null
+        return `:${entry.port} 已被 ${owner.project || owner.command}（PID ${owner.pid}）占用`
+      })
+      .filter((value): value is string => Boolean(value))
     return {
       ok: online.length > 0,
       message: `已执行 ${spawned.length} 个启动命令，${online.length}/${spawned.length} 个端口已上线${
         errors.length > 0 ? `；失败 ${errors.length} 个` : ''
-      }`,
+      }${conflicts.length > 0 ? `；${conflicts.join('；')}` : ''}`,
       webApps
     }
   }
@@ -1004,6 +1303,57 @@ export class DbManager {
     if (!database || !table) throw new Error('数据库名或表名不能为空')
     const pool = await this.ensureMysqlPool(instanceId)
     return listIndexes(pool, database, table)
+  }
+
+  async dockerContainers(): Promise<DockerContainerInfo[]> {
+    try {
+      const containers = await listDockerContainers()
+      this.dockerError = null
+      return containers
+    } catch (error) {
+      this.dockerError = errorMessage(error)
+      return []
+    }
+  }
+
+  dockerStatus(): { error: string | null } {
+    return { error: this.dockerError }
+  }
+
+  async dockerAction(
+    id: string,
+    action: 'start' | 'stop' | 'restart'
+  ): Promise<DockerActionResult> {
+    if (action !== 'start' && action !== 'stop' && action !== 'restart') {
+      throw new Error('不支持的操作')
+    }
+    await dockerContainerAction(id, action)
+    const containers = await this.dockerContainers()
+    const target = containers.find(
+      (item) => item.id === id || item.name === id || item.id.startsWith(id)
+    )
+    const label = action === 'start' ? '启动' : action === 'stop' ? '停止' : '重启'
+    return {
+      ok: true,
+      message: `已${label} ${target?.name ?? id}`,
+      containers
+    }
+  }
+
+  followDockerLogs(id: string, listener: (lines: string[]) => void): void {
+    startDockerLogFollow(id, listener)
+  }
+
+  unfollowDockerLogs(id: string, listener: (lines: string[]) => void): void {
+    unfollowDockerLogs(id, listener)
+  }
+
+  async mysqlRunSql(input: MysqlRunSqlInput): Promise<MysqlRunSqlResult> {
+    if (!input || typeof input.database !== 'string' || typeof input.sql !== 'string') {
+      throw new Error('参数不合法')
+    }
+    const pool = await this.ensureMysqlPool(input.instanceId)
+    return runReadOnlyQuery(pool, input.database, input.sql)
   }
 
   async mysqlQuery(input: MysqlQueryInput): Promise<MysqlQueryResult> {

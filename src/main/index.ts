@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, globalShortcut, Notification } from 'electron'
 import { APP_NAME } from '../shared/appInfo'
 import { envValue } from './env'
 import { registerIpc } from './ipc'
@@ -17,6 +17,7 @@ if (!isSupportedPlatform()) {
 const manager = new DbManager()
 let mainWindow: BrowserWindow | null = null
 let trayController: TrayController | null = null
+let stopWebWatch: (() => void) | null = null
 let isQuitting = false
 
 function showMainWindow(): void {
@@ -114,12 +115,47 @@ if (envValue('SMOKE') === '1') {
         }
       }
     })
+
+    stopWebWatch = manager.startWebWatch((event) => {
+      sendToRenderer('localpeek:web:apps', event)
+      trayController?.refresh()
+      if (!Notification.isSupported()) return
+      for (const entry of event.offline) {
+        try {
+          const notification = new Notification({
+            title: '服务已停止',
+            body: `${entry.project || '未识别项目'} · :${entry.port}${
+              entry.title ? ` · ${entry.title}` : ''
+            }`
+          })
+          notification.on('click', () => {
+            showMainWindow()
+            sendToRenderer('localpeek:navigate', entry.port)
+          })
+          notification.show()
+        } catch (error) {
+          console.error('[LocalPeek] 发送通知失败', error)
+        }
+      }
+    })
+
+    const shortcutRegistered = globalShortcut.register('CommandOrControl+Shift+L', () => {
+      showMainWindow()
+      sendToRenderer('localpeek:openPalette')
+    })
+    if (!shortcutRegistered) {
+      console.warn('[LocalPeek] 全局快捷键 ⌘⇧L 注册失败，可能已被其他应用占用')
+    }
+
     app.on('activate', showMainWindow)
   })
 }
 
 app.on('before-quit', () => {
   isQuitting = true
+  globalShortcut.unregisterAll()
+  stopWebWatch?.()
+  stopWebWatch = null
 })
 
 app.on('window-all-closed', () => {

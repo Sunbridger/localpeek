@@ -24,6 +24,7 @@ import RedisBrowser from './RedisBrowser'
 
 interface InstancePaneProps {
   instance: InstanceMeta
+  initialDb?: number
   onUpdated: (instance: InstanceMeta) => void
   onOpenDatabase: (instanceId: string, database: string) => void
   onRemoveManual: (instanceId: string) => void
@@ -272,6 +273,7 @@ function MysqlInstanceHome({
 
 export default function InstancePane({
   instance,
+  initialDb,
   onUpdated,
   onOpenDatabase,
   onRemoveManual
@@ -283,7 +285,7 @@ export default function InstancePane({
       {!ready ? (
         <ConnectionGate instance={instance} onUpdated={onUpdated} />
       ) : instance.kind === 'redis' ? (
-        <RedisBrowser instance={instance} />
+        <RedisBrowser instance={instance} initialDb={initialDb} />
       ) : (
         <MysqlInstanceHome instance={instance} onOpenDatabase={onOpenDatabase} />
       )}

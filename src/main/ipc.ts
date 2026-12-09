@@ -1,9 +1,15 @@
-import { ipcMain, shell } from 'electron'
+import { app, dialog, ipcMain, shell } from 'electron'
+import { execFile } from 'node:child_process'
+import { existsSync, statSync, writeFileSync } from 'node:fs'
+import { basename, isAbsolute, join } from 'node:path'
+import { promisify } from 'node:util'
 import type { AppSettings } from '../shared/settings'
 import type {
   CredentialInput,
+  DockerLogLinesEvent,
   ManualConnectionInput,
   MysqlQueryInput,
+  MysqlRunSqlInput,
   RedisKeyDetailInput,
   RedisKeysInput,
   WebLogLinesEvent
@@ -16,8 +22,11 @@ import {
   openDownloadedUpdate
 } from './updater'
 
+const execFileAsync = promisify(execFile)
+
 export function registerIpc(manager: DbManager): void {
   const logSubscriptions = new Map<number, Map<number, (lines: string[]) => void>>()
+  const dockerLogSubscriptions = new Map<number, Map<string, (lines: string[]) => void>>()
 
   const cleanupSubscriptions = (webContentsId: number): void => {
     const map = logSubscriptions.get(webContentsId)
@@ -75,6 +84,57 @@ export function registerIpc(manager: DbManager): void {
   ipcMain.handle('localpeek:mysql:query', (_event, input: MysqlQueryInput) =>
     manager.mysqlQuery(input)
   )
+  ipcMain.handle('localpeek:mysql:runSql', (_event, input: MysqlRunSqlInput) =>
+    manager.mysqlRunSql(input)
+  )
+
+  ipcMain.handle('localpeek:sqlite:pick', async () => {
+    const result = await dialog.showOpenDialog({
+      properties: ['openFile'],
+      filters: [
+        { name: 'SQLite', extensions: ['db', 'sqlite', 'sqlite3', 'db3'] },
+        { name: '所有文件', extensions: ['*'] }
+      ]
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+  ipcMain.handle('localpeek:sqlite:pickDirectory', async () => {
+    const result = await dialog.showOpenDialog({
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+  ipcMain.handle('localpeek:sqlite:discover', () => manager.discoverSqlite())
+  ipcMain.handle('localpeek:sqlite:addMany', (_event, paths: string[]) =>
+    manager.addSqliteFiles(paths)
+  )
+  ipcMain.handle('localpeek:sqlite:add', (_event, path: string) =>
+    manager.addSqliteFile(path)
+  )
+  ipcMain.handle('localpeek:sqlite:remove', (_event, instanceId: string) =>
+    manager.removeSqliteFile(instanceId)
+  )
+  ipcMain.handle('localpeek:sqlite:tables', (_event, instanceId: string) =>
+    manager.sqliteTables(instanceId)
+  )
+  ipcMain.handle(
+    'localpeek:sqlite:columns',
+    (_event, instanceId: string, table: string) =>
+      manager.sqliteColumns(instanceId, table)
+  )
+  ipcMain.handle(
+    'localpeek:sqlite:indexes',
+    (_event, instanceId: string, table: string) =>
+      manager.sqliteIndexes(instanceId, table)
+  )
+  ipcMain.handle('localpeek:sqlite:query', (_event, input: MysqlQueryInput) =>
+    manager.sqliteQuery(input)
+  )
+  ipcMain.handle('localpeek:sqlite:runSql', (_event, input: MysqlRunSqlInput) =>
+    manager.sqliteRunSql(input)
+  )
 
   ipcMain.handle('localpeek:redis:selectDb', (_event, instanceId: string, db: number) =>
     manager.redisSelectDb(instanceId, db)
@@ -85,6 +145,7 @@ export function registerIpc(manager: DbManager): void {
   )
 
   ipcMain.handle('localpeek:web:scan', () => manager.scanWeb())
+  ipcMain.handle('localpeek:web:metrics', () => manager.scanWebMetrics())
   ipcMain.handle('localpeek:web:kill', (_event, port: number, pid: number) =>
     manager.killWebProcess(port, pid)
   )
@@ -97,6 +158,7 @@ export function registerIpc(manager: DbManager): void {
     manager.startWebProcesses(ports)
   )
   ipcMain.handle('localpeek:web:clearHistory', () => manager.clearWebHistory())
+  ipcMain.handle('localpeek:web:removePort', (_event, port: number) => manager.removeWebPort(port))
   ipcMain.handle('localpeek:web:logInfo', (_event, port: number) => manager.webLogInfo(port))
   ipcMain.handle('localpeek:web:logFollow', (event, port: number) => {
     const sender = event.sender
@@ -128,10 +190,89 @@ export function registerIpc(manager: DbManager): void {
   ipcMain.handle('localpeek:web:restartForLog', (_event, port: number) =>
     manager.restartWebProcess(port)
   )
+  ipcMain.handle('localpeek:docker:list', () => manager.dockerContainers())
+  ipcMain.handle('localpeek:docker:status', () => manager.dockerStatus())
+  ipcMain.handle(
+    'localpeek:docker:action',
+    (_event, id: string, action: 'start' | 'stop' | 'restart') =>
+      manager.dockerAction(id, action)
+  )
+  ipcMain.handle('localpeek:docker:logFollow', (event, id: string) => {
+    const sender = event.sender
+    const senderId = sender.id
+    let map = dockerLogSubscriptions.get(senderId)
+    if (!map) {
+      map = new Map()
+      dockerLogSubscriptions.set(senderId, map)
+      sender.once('destroyed', () => {
+        const current = dockerLogSubscriptions.get(senderId)
+        if (!current) return
+        for (const [containerId, listener] of current) {
+          manager.unfollowDockerLogs(containerId, listener)
+        }
+        dockerLogSubscriptions.delete(senderId)
+      })
+    }
+    const previous = map.get(id)
+    if (previous) manager.unfollowDockerLogs(id, previous)
+    const listener = (lines: string[]): void => {
+      if (sender.isDestroyed()) return
+      const payload: DockerLogLinesEvent = { id, lines }
+      sender.send('localpeek:docker:logLines', payload)
+    }
+    map.set(id, listener)
+    manager.followDockerLogs(id, listener)
+  })
+  ipcMain.handle('localpeek:docker:logUnfollow', (event, id: string) => {
+    const map = dockerLogSubscriptions.get(event.sender.id)
+    const listener = map?.get(id)
+    if (!listener) return
+    manager.unfollowDockerLogs(id, listener)
+    map?.delete(id)
+  })
+
   ipcMain.handle('localpeek:openExternal', async (_event, url: string) => {
     if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
       throw new Error('仅允许打开 http(s) 链接')
     }
     await shell.openExternal(url)
   })
+  ipcMain.handle('localpeek:openTerminal', async (_event, path: string) => {
+    if (
+      typeof path !== 'string' ||
+      !isAbsolute(path) ||
+      !existsSync(path) ||
+      !statSync(path).isDirectory()
+    ) {
+      throw new Error('目录不存在或不可访问')
+    }
+    if (process.platform === 'darwin') {
+      await execFileAsync('open', ['-a', 'Terminal', path], { timeout: 5000 })
+    } else {
+      const error = await shell.openPath(path)
+      if (error) throw new Error(error)
+    }
+  })
+  ipcMain.handle(
+    'localpeek:saveTextFile',
+    async (_event, fileName: string, content: string) => {
+      if (typeof fileName !== 'string' || typeof content !== 'string') {
+        throw new Error('参数不合法')
+      }
+      const safeName =
+        basename(fileName)
+          .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-')
+          .slice(0, 120) || 'localpeek.txt'
+      const extension = safeName.includes('.') ? safeName.split('.').pop() ?? '' : ''
+      const { canceled, filePath } = await dialog.showSaveDialog({
+        defaultPath: join(app.getPath('downloads'), safeName),
+        filters: extension
+          ? [{ name: extension.toUpperCase(), extensions: [extension] }]
+          : undefined
+      })
+      if (canceled || !filePath) return null
+      writeFileSync(filePath, content, 'utf8')
+      return filePath
+    }
+  )
 }

@@ -58,6 +58,7 @@ export type Selection =
   | { type: 'database'; instanceId: string; database: string }
   | { type: 'table'; instanceId: string; database: string; table: string }
   | { type: 'web'; port?: number }
+  | { type: 'docker'; containerId?: string }
   | null
 
 export function instanceKey(instanceId: string): string {
@@ -76,6 +77,10 @@ export function webKey(port?: number): string {
   return port === undefined ? 'web|overview' : `web|${port}`
 }
 
+export function dockerKey(containerId?: string): string {
+  return containerId ? `docker|${encodeURIComponent(containerId)}` : 'docker|overview'
+}
+
 export function parseSelection(key?: string | null): Selection {
   if (!key) return null
   const parts = key.split('|')
@@ -84,6 +89,11 @@ export function parseSelection(key?: string | null): Selection {
       if (parts[1] === 'overview') return { type: 'web' }
       const port = Number(parts[1])
       return { type: 'web', port: Number.isInteger(port) ? port : undefined }
+    }
+    if (parts[0] === 'docker' && parts.length === 2) {
+      return parts[1] === 'overview'
+        ? { type: 'docker' }
+        : { type: 'docker', containerId: decodeURIComponent(parts[1]) }
     }
     if (parts[0] === 'instance' && parts.length === 2) {
       return { type: 'instance', instanceId: decodeURIComponent(parts[1]) }
@@ -107,4 +117,40 @@ export function parseSelection(key?: string | null): Selection {
     return null
   }
   return null
+}
+
+
+/** 保留文件名首尾、中间省略，优先保住扩展名。 */
+export function shortFileName(name: string, maxChars = 24): string {
+  if (name.length <= maxChars) return name
+  const dot = name.lastIndexOf('.')
+  const extension = dot > 0 && name.length - dot <= 8 ? name.slice(dot) : ''
+  const tail = Math.min(extension.length + 4, 10)
+  return `${name.slice(0, Math.max(maxChars - tail - 1, 4))}…${name.slice(-tail)}`
+}
+
+/** 从尾部保留若干路径段，前缀用 …/ 省略。 */
+export function shortPath(path: string | undefined, maxChars = 44): string {
+  if (!path) return ''
+  const value = path.replace(/^\/(?:Users|home)\/[^/]+/, '~')
+  const parts = value.split('/').filter(Boolean)
+  if (parts.length === 0) return value
+  let result = parts[parts.length - 1]
+  let index = parts.length - 2
+  while (index >= 0) {
+    const next = `${parts[index]}/${result}`
+    if (next.length > maxChars) break
+    result = next
+    index -= 1
+  }
+  const prefix = value.startsWith('/') ? '/' : ''
+  return `${index >= 0 ? '…/' : prefix}${result}`
+}
+
+/** 只显示文件所在目录，从尾部保留。 */
+export function shortParentPath(path: string | undefined, maxChars = 30): string {
+  if (!path) return ''
+  const index = path.lastIndexOf('/')
+  if (index <= 0) return ''
+  return shortPath(path.slice(0, index), maxChars)
 }

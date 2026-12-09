@@ -20,12 +20,19 @@ export function sanitizeLine(line: string): string {
   return `${clean.slice(0, MAX_LINE_LENGTH)}…`
 }
 
+/** 保留 ANSI 颜色交给渲染层解析；超长行按可见字符截断。 */
+function prepareLine(line: string): string {
+  const clean = line.replace(/\r+$/, '')
+  if (stripAnsi(clean).length <= MAX_LINE_LENGTH) return clean
+  return `${stripAnsi(clean).slice(0, MAX_LINE_LENGTH)}…`
+}
+
 function decodeLines(buffer: Buffer): { lines: string[]; rest: Buffer } {
   const lines: string[] = []
   let start = 0
   for (let index = 0; index < buffer.length; index++) {
     if (buffer[index] !== 0x0a) continue
-    lines.push(sanitizeLine(buffer.subarray(start, index).toString('utf8')))
+    lines.push(prepareLine(buffer.subarray(start, index).toString('utf8')))
     start = index + 1
   }
   return { lines, rest: buffer.subarray(start) }
