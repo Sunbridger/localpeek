@@ -62,7 +62,7 @@ export default function Welcome({
 
           <h1 className="welcome-title">本机服务，一眼看全</h1>
           <p className="welcome-lead">
-            自动扫描本机端口与 Docker 容器，发现正在运行的 Redis、MySQL 与 Web 服务，
+            自动扫描本机端口与 Docker 容器，发现正在运行的 MySQL、Redis、SQLite、Web 服务与容器，
             浏览数据、查看实时日志。只读、安全。
           </p>
 

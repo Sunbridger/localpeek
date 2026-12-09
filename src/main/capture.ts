@@ -599,12 +599,16 @@ async function drive(window: BrowserWindow, target: string): Promise<void> {
       result.jsonLines = document.querySelectorAll('.mysql-detail .json-line').length
       hideSidebar()
       await sleep(600)
+    } else if ('${target}' === 'demo-start-web') {
+      result.start1 = await window.localpeek.web.start(5198)
+      result.start2 = await window.localpeek.web.start(5199)
+      await sleep(4000)
     } else if ('${target}' === 'readme-redis') {
       result.group = expandGroup('Redis')
       await sleep(900)
       result.instance = clickTree(F.demoRedis)
       await sleep(3500)
-      const matchInput = [...document.querySelectorAll('.redis-toolbar input')].find(
+      const matchInput = [...document.querySelectorAll('.pane-toolbar input')].find(
         (input) => input.placeholder && input.placeholder.includes('MATCH')
       )
       result.match = !!matchInput
